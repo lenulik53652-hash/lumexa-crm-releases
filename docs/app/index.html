@@ -932,6 +932,10 @@
     .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background:var(--crm-ink); color:var(--crm-paper-soft); padding:10px 16px; border-radius:10px; font-size:13px; z-index:80; box-shadow:0 10px 30px rgba(15,23,42,0.25); }
     .toast-undo-btn { margin-left: 12px; padding: 3px 10px; border-radius: 999px; background: var(--crm-paper-soft); color: var(--crm-ink); font-weight: 600; font-size: 12px; }
     .toast-undo-btn:hover { background: #fff; }
+    .proj-closed { padding:10px 12px; border-radius:10px; background:var(--crm-sand); }
+    .order-form-section { font-size:10px; letter-spacing:.16em; text-transform:uppercase; color:var(--crm-ember); margin-top:14px; padding-top:10px; border-top:1px solid var(--crm-sand); }
+    .proj-card input:disabled, .proj-card select:disabled, .proj-card textarea:disabled { opacity:.7; cursor:not-allowed; }
+    .project-label-picker button:disabled { opacity:.45; cursor:not-allowed; }
     .trash-row { display:flex; align-items:center; gap:14px; padding:12px 16px; border-top:1px solid var(--crm-sand); }
     .trash-row:first-child { border-top:0; }
     .trash-kind { font-size:10px; letter-spacing:.14em; text-transform:uppercase; color:var(--crm-ash); min-width:7.5rem; }
@@ -1377,7 +1381,7 @@
 
 const STORAGE_KEY = 'lumexa_crm_state_v2';
 const CLOUD_BASE_STORAGE_KEY = 'lumexa_crm_cloud_base_v1';
-const CRM_BUILD_BADGE = 'build 2026-11-18.2';
+const CRM_BUILD_BADGE = 'build 2026-12-01.2';
 /* ----------------- time zone -----------------
    Every day, week and month boundary and every displayed time follows the workspace time zone
    (Settings → Workspace), Miami by default, so the whole team sees one calendar wherever a
@@ -1902,9 +1906,19 @@ function nextStageId(stage) {
 }
 const PROJECT_LABELS = ['Waiting on client','Waiting on production','Waiting on payment','Urgent'];
 // Order form option lists — mirrors the "Lists" tab of the Lumexa USA order form template.
-const ORDER_CEILING_TYPES = ['Drywall','Concrete','Wood','Metal structure','Other'];
+const ORDER_CEILING_TYPES = ['Drywall','Concrete','Wood','Metal structure','Suspended / drop ceiling','Other'];
+const ORDER_MOUNTING_TYPES = ['Surface canopy','Recessed canopy','Junction box','Track / rail','Wall mount','Other'];
 const ORDER_DRIVER_LOCATIONS = ['Concealed in ceiling / drywall','Electrical room / remote location','Canopy','Other'];
-const ORDER_PRODUCTION_STATUSES = ['Pending Technical Information','Ready for Production','In Production','Quality Control','Ready to Ship','Shipped','Completed'];
+const ORDER_FINISHES = ['Natural aluminum','Anodized aluminum','Brass','Copper','Other'];
+const ORDER_COLOR_TEMPS = ['2300K','2600K','3200K','Other'];
+const ORDER_DIMMING = ['TRIAC (standard)','DALI','0–10V','Not dimmable','Other'];
+const ORDER_VOLTAGES = ['120V','277V','220–240V','Other'];
+// One status carries the order from the technical sheet to the installed piece. Moving it stamps
+// the matching milestone date (production start, shipped, delivered, installed).
+const ORDER_PRODUCTION_STATUSES = ['Awaiting technical info','Ready for production','In production','Quality control','Ready to ship','Shipped','Delivered','Installed','Completed'];
+const ORDER_LEGACY_STATUS = { 'Pending Technical Information':'Awaiting technical info', 'Ready for Production':'Ready for production', 'In Production':'In production', 'Quality Control':'Quality control', 'Ready to Ship':'Ready to ship' };
+const ORDER_STATUS_RANK = Object.fromEntries(ORDER_PRODUCTION_STATUSES.map((s, i) => [s, i]));
+const ORDER_LEAD_TIME_DAYS = 60; // "up to 2 months from payment"
 // Each contact belongs to exactly one brand (c.brand); the sidebar switcher scopes almost
 // everything a person looks at (contacts, dashboard, calendar, action stream, reports) to
 // whichever brand is active. Payout/commission totals are the one deliberate exception — they
@@ -1967,74 +1981,146 @@ function brandChipHtml(c) {
    to follow up, project tracker, no-response) deliberately stay per brand while the Velum side is
    still being cleaned up — see visibleContacts(). */
 function reportContacts() { return state.contacts; }
+function orderStatusRank(status) { return ORDER_STATUS_RANK[status] ?? 0; }
+function orderReached(o, status) { return orderStatusRank(o?.productionStatus) >= orderStatusRank(status); }
 function defaultOrder() {
   return {
-    id: cryptoId(), orderNumber: '', orderDate: localDateKey(new Date()), clientName: '', cityState: '',
-    fixtureModel: '', quantity: '', fixtureDimensions: '', colorTemperature: '',
-    floorToCeilingHeight: '', ceilingType: '', desiredFinalHeight: '', cableLength: '',
-    driverLocation: '', driverDistance: '', driverNotes: '',
-    photosRequired: '', ceilingPhotosRequired: '', rendersRequired: '',
-    notes: '', technicalConfirmed: '', colombiaApproval: '', productionStatus: ORDER_PRODUCTION_STATUSES[0],
-    orderedForProduction: false, orderedForProductionDate: '',
-    delivered: false, deliveredDate: '',
-    installed: false, installedDate: '',
+    id: cryptoId(), orderNumber: '', orderDate: localDateKey(new Date()), clientName: '', projectId: '', saleId: '',
+    contactPerson: '', contactPhone: '', deliveryAddressId: '', deliveryAddress: '', cityState: '',
+    fixtureModel: '', quantity: '', fixtureDimensions: '', gridSize: '7 × 7 cm', finish: '', finishColor: '',
+    colorTemperature: '', dimming: 'TRIAC (standard)', voltage: '120V',
+    floorToCeilingHeight: '', ceilingType: '', mountingType: '', desiredFinalHeight: '', cableLength: '',
+    driverLocation: '', driverDistance: '', driverNotes: '', siteNotes: '',
+    plansReceived: false, photosReceived: false, ceilingPhotosReceived: false, renderApproved: false, techSheetSigned: false,
+    notes: '',
+    technicalConfirmed: false, technicalConfirmedOn: '', colombiaApproval: '', colombiaApprovedOn: '', paymentReceivedOn: '',
+    productionStatus: ORDER_PRODUCTION_STATUSES[0],
+    orderedForProductionDate: '', expectedShipDate: '', shippedDate: '', carrier: '', trackingNumber: '', deliveredDate: '', installedDate: '',
     createdAt: new Date().toISOString(), createdByUserId: '',
   };
 }
-function orderModalFields(o) {
-  const yn = (key, label) => ({ key, label, type:'select', value: o?.[key] || '', options: [{value:'',label:'—'},{value:'Yes',label:'Yes'},{value:'No',label:'No'}] });
-  const selectFrom = (key, label, list) => ({ key, label, type:'select', value: o?.[key] || '', options: [{value:'',label:'—'}, ...list.map(v => ({value:v, label:v}))] });
+// Older orders (yes/no "required" fields, three checkbox flags, numeric colour temperature, the
+// old status names) become the current shape once, losing nothing.
+function normalizeOrder(raw) {
+  const o = { ...defaultOrder(), ...(raw && typeof raw === 'object' ? raw : {}) };
+  o.id = raw?.id || o.id;
+  if (ORDER_LEGACY_STATUS[o.productionStatus]) o.productionStatus = ORDER_LEGACY_STATUS[o.productionStatus];
+  if (!ORDER_PRODUCTION_STATUSES.includes(o.productionStatus)) o.productionStatus = ORDER_PRODUCTION_STATUSES[0];
+  if (/^\d{3,4}$/.test(String(o.colorTemperature || ''))) o.colorTemperature = `${o.colorTemperature}K`;
+  const yes = v => v === true || /^yes$/i.test(String(v || ''));
+  o.plansReceived = yes(o.plansReceived) || yes(raw?.rendersRequired);
+  o.photosReceived = yes(o.photosReceived) || yes(raw?.photosRequired);
+  o.ceilingPhotosReceived = yes(o.ceilingPhotosReceived) || yes(raw?.ceilingPhotosRequired);
+  o.renderApproved = yes(o.renderApproved); o.techSheetSigned = yes(o.techSheetSigned);
+  o.technicalConfirmed = yes(o.technicalConfirmed);
+  o.colombiaApproval = o.colombiaApproval === 'Approved' ? 'Approved' : (o.colombiaApproval === 'Pending' ? 'Pending' : '');
+  // the old flags: a ticked flag moves the status at least that far
+  if (raw?.orderedForProduction === true) { o.orderedForProductionDate = o.orderedForProductionDate || raw.orderedForProductionDate || ''; if (orderStatusRank(o.productionStatus) < orderStatusRank('In production')) o.productionStatus = 'In production'; }
+  if (raw?.delivered === true) { o.deliveredDate = o.deliveredDate || raw.deliveredDate || ''; if (orderStatusRank(o.productionStatus) < orderStatusRank('Delivered')) o.productionStatus = 'Delivered'; }
+  if (raw?.installed === true) { o.installedDate = o.installedDate || raw.installedDate || ''; if (orderStatusRank(o.productionStatus) < orderStatusRank('Installed')) o.productionStatus = 'Installed'; }
+  for (const k of ['orderedForProduction','delivered','installed','photosRequired','ceilingPhotosRequired','rendersRequired']) delete o[k];
+  for (const k of Object.keys(o)) if (typeof defaultOrder()[k] === 'string' && typeof o[k] !== 'string') o[k] = o[k] == null ? '' : String(o[k]);
+  o.createdAt = raw?.createdAt || o.createdAt;
+  o.createdByUserId = typeof raw?.createdByUserId === 'string' ? raw.createdByUserId : '';
+  return o;
+}
+// Moving the status stamps the milestone it reaches (today unless a date is already there) and,
+// when production starts, suggests the ship date two months out.
+function applyOrderStatus(o, status) {
+  if (!o || !ORDER_PRODUCTION_STATUSES.includes(status)) return false;
+  o.productionStatus = status;
+  const today = localDateKey(new Date());
+  if (orderReached(o, 'In production') && !o.orderedForProductionDate) o.orderedForProductionDate = today;
+  if (o.orderedForProductionDate && !o.expectedShipDate) o.expectedShipDate = addDaysToDateKey(o.orderedForProductionDate, ORDER_LEAD_TIME_DAYS);
+  if (orderReached(o, 'Shipped') && !o.shippedDate) o.shippedDate = today;
+  if (orderReached(o, 'Delivered') && !o.deliveredDate) o.deliveredDate = today;
+  if (orderReached(o, 'Installed') && !o.installedDate) o.installedDate = today;
+  return true;
+}
+function orderDocsSummary(o) {
+  const items = [['plansReceived','Plans'],['photosReceived','Space photos'],['ceilingPhotosReceived','Ceiling / electrical photos'],['renderApproved','Render approved'],['techSheetSigned','Technical sheet signed']];
+  return { have: items.filter(([k]) => o?.[k]).map(([, l]) => l), missing: items.filter(([k]) => !o?.[k]).map(([, l]) => l) };
+}
+function orderFinishLabel(o) { return [o?.finish, o?.finish === 'Anodized aluminum' || o?.finish === 'Other' ? o?.finishColor : ''].filter(Boolean).join(' · '); }
+function orderSale(c, o) { return (c?.sales || []).find(s => s && s.id === o?.saleId) || null; }
+function orderProject(c, o) { return findProject(c, o?.projectId) || null; }
+function orderModalFields(o, c) {
+  const cur = (list, value) => (value && !list.includes(value) ? [value, ...list] : list);
+  const selectFrom = (key, label, list, help) => ({ key, label, type:'select', value: o?.[key] || '', options: [{value:'',label:'—'}, ...cur(list, o?.[key]).map(v => ({value:v, label:v}))], help });
+  const check = (key, label, help) => ({ key, type:'checkbox', checkboxLabel: label, value: !!o?.[key], help });
+  const projects = c ? openProjects(c).concat(contactProjects(c).filter(p => projectClosed(p) && p.id === o?.projectId)) : [];
+  const sales = c ? (c.sales || []).filter(s => s && (saleIsSold(s) || saleIsOpen(s) || s.id === o?.saleId)) : [];
+  const addresses = c ? (c.addresses || []) : [];
+  const sale = orderSale(c, o);
   return [
+    { key:'_h1', type:'html', html:'<div class="order-form-section">Order</div>' },
     { key:'orderNumber', label:'Order #', type:'text', value:o?.orderNumber || '' },
-    { key:'orderDate', label:'Order Date', type:'date', value:o?.orderDate || localDateKey(new Date()) },
-    { key:'clientName', label:'Client Name', type:'text', value:o?.clientName || '' },
+    { key:'orderDate', label:'Order date', type:'date', value:o?.orderDate || localDateKey(new Date()) },
+    { key:'clientName', label:'Client name', type:'text', value:o?.clientName || c?.name || '' },
+    ...(projects.length ? [{ key:'projectId', label:'Project', type:'select', value: o?.projectId || (c ? (drawerProject(c) && !projectClosed(drawerProject(c)) ? drawerProject(c).id : (openProjects(c)[0]?.id || '')) : ''), options:[{value:'',label:'— not tied to a project'}, ...projects.map(p => ({ value:p.id, label:projectName(c, p) }))] }] : []),
+    ...(sales.length ? [{ key:'saleId', label:'Estimate / sale this order fulfils', type:'select', value:o?.saleId || '', options:[{value:'',label:'—'}, ...sales.map(s => ({ value:s.id, label:`${s.description || 'Estimate'} · ${fmtMoney(saleGrandTotal(s))} · ${saleStatusLabel(s)}` }))], help:'Payment and the production start follow the estimate: nothing goes into production before it is paid.' }] : []),
+    { key:'contactPerson', label:'Contact on site / for delivery', type:'text', value:o?.contactPerson || c?.pointOfContact || '' },
+    { key:'contactPhone', label:'Contact phone', type:'text', value:o?.contactPhone || c?.phone || '' },
+    ...(addresses.length ? [{ key:'deliveryAddressId', label:'Delivery / installation address', type:'select', value:o?.deliveryAddressId || '', options:[{value:'',label:'— type it below'}, ...addresses.map(a => ({ value:a.id, label:`${a.label ? a.label + ' · ' : ''}${addressOneLine(a)}` }))] }] : []),
+    { key:'deliveryAddress', label: addresses.length ? 'Delivery address (if not from the list)' : 'Delivery / installation address', type:'text', value:o?.deliveryAddress || '' },
     { key:'cityState', label:'City / State', type:'text', value:o?.cityState || '' },
-    { key:'fixtureModel', label:'Fixture Model / Design', type:'text', value:o?.fixtureModel || '' },
+    { key:'_h2', type:'html', html:'<div class="order-form-section">The piece</div>' },
+    { key:'fixtureModel', label:'Design / model', type:'text', value:o?.fixtureModel || '', placeholder:'e.g. Vela, custom cloud' },
     { key:'quantity', label:'Quantity', type:'number', min:0, value:o?.quantity || '' },
-    { key:'fixtureDimensions', label:'Fixture Dimensions', type:'text', value:o?.fixtureDimensions || '' },
-    { key:'colorTemperature', label:'Color Temperature (K)', type:'number', min:0, value:o?.colorTemperature || '', placeholder:'e.g. 2700' },
-    { key:'floorToCeilingHeight', label:'Floor-to-Ceiling Height', type:'text', value:o?.floorToCeilingHeight || '' },
-    selectFrom('ceilingType', 'Ceiling Type', ORDER_CEILING_TYPES),
-    { key:'desiredFinalHeight', label:'Desired Final Fixture Height', type:'text', value:o?.desiredFinalHeight || '' },
-    { key:'cableLength', label:'Required Suspension Cable Length', type:'text', value:o?.cableLength || '' },
-    selectFrom('driverLocation', 'Driver / Power Supply Location', ORDER_DRIVER_LOCATIONS),
-    { key:'driverDistance', label:'Distance to Drivers (if remote)', type:'text', value:o?.driverDistance || '' },
-    { key:'driverNotes', label:'Other Driver Location / Notes', type:'text', value:o?.driverNotes || '' },
-    yn('photosRequired', 'Photos of Space — Required?'),
-    yn('ceilingPhotosRequired', 'Ceiling / Electrical Point Photos — Required?'),
-    yn('rendersRequired', 'Renders / Plans — Required?'),
-    { key:'notes', label:'Client / Project Notes', type:'textarea', rows:3, value:o?.notes || '' },
-    yn('technicalConfirmed', 'Technical Information Confirmed?'),
-    { key:'colombiaApproval', label:'Colombia Approval', type:'select', value:o?.colombiaApproval || '', options:[{value:'',label:'—'},{value:'Approved',label:'Approved'},{value:'Pending',label:'Pending'}] },
-    { key:'productionStatus', label:'Production Status', type:'select', value:o?.productionStatus || ORDER_PRODUCTION_STATUSES[0], options: ORDER_PRODUCTION_STATUSES.map(v => ({value:v, label:v})) },
+    { key:'fixtureDimensions', label:'Dimensions (L × W × H, or diameter)', type:'text', value:o?.fixtureDimensions || '', placeholder:'e.g. 180 × 120 × 40 cm' },
+    { key:'gridSize', label:'Grid', type:'text', value:o?.gridSize || '7 × 7 cm', help:'Usually 7 × 7 cm; confirmed per project.' },
+    selectFrom('finish', 'Finish', ORDER_FINISHES),
+    { key:'finishColor', label:'Anodized colour / finish detail', type:'text', value:o?.finishColor || '', placeholder:'e.g. champagne, RAL 9005' },
+    selectFrom('colorTemperature', 'Colour temperature', ORDER_COLOR_TEMPS, 'Offered: 2300K, 2600K, 3200K.'),
+    selectFrom('dimming', 'Dimming', ORDER_DIMMING, 'TRIAC is standard; DALI at additional cost.'),
+    selectFrom('voltage', 'Voltage', ORDER_VOLTAGES),
+    { key:'_h3', type:'html', html:'<div class="order-form-section">Installation site</div>' },
+    { key:'floorToCeilingHeight', label:'Floor-to-ceiling height', type:'text', value:o?.floorToCeilingHeight || '' },
+    selectFrom('ceilingType', 'Ceiling type', ORDER_CEILING_TYPES),
+    selectFrom('mountingType', 'Mounting', ORDER_MOUNTING_TYPES),
+    { key:'desiredFinalHeight', label:'Desired final height (bottom of the piece from the floor)', type:'text', value:o?.desiredFinalHeight || '' },
+    { key:'cableLength', label:'Suspension cable length', type:'text', value:o?.cableLength || '' },
+    selectFrom('driverLocation', 'Driver / power supply location', ORDER_DRIVER_LOCATIONS),
+    { key:'driverDistance', label:'Distance to drivers (if remote)', type:'text', value:o?.driverDistance || '' },
+    { key:'driverNotes', label:'Electrical point / driver notes', type:'text', value:o?.driverNotes || '' },
+    { key:'siteNotes', label:'Site access, structure, anything the installer must know', type:'textarea', rows:2, value:o?.siteNotes || '' },
+    { key:'_h4', type:'html', html:'<div class="order-form-section">Documentation received</div>' },
+    check('plansReceived', 'Plans with measurements'),
+    check('photosReceived', 'Photos of the space'),
+    check('ceilingPhotosReceived', 'Ceiling / electrical point photos'),
+    check('renderApproved', 'Render approved by the client'),
+    check('techSheetSigned', 'Technical sheet confirmed by the client'),
+    { key:'_h5', type:'html', html:'<div class="order-form-section">Special instructions</div>' },
+    { key:'notes', label:'Special instructions for production', type:'textarea', rows:3, value:o?.notes || '' },
+    { key:'_h6', type:'html', html:'<div class="order-form-section">Approvals &amp; tracking</div>' },
+    check('technicalConfirmed', 'Technical information confirmed (ready for Colombia)'),
+    { key:'technicalConfirmedOn', label:'Confirmed on', type:'date', value:o?.technicalConfirmedOn || '' },
+    { key:'colombiaApproval', label:'Production approval (Colombia)', type:'select', value:o?.colombiaApproval || '', options:[{value:'',label:'—'},{value:'Pending',label:'Pending'},{value:'Approved',label:'Approved'}] },
+    { key:'colombiaApprovedOn', label:'Approved on', type:'date', value:o?.colombiaApprovedOn || '' },
+    { key:'paymentReceivedOn', label:'Payment received on', type:'date', value:o?.paymentReceivedOn || (sale && sale.paidOn) || '', help:'Production starts after payment; up to 2 months from here.' },
+    { key:'productionStatus', label:'Status', type:'select', value:o?.productionStatus || ORDER_PRODUCTION_STATUSES[0], options: ORDER_PRODUCTION_STATUSES.map(v => ({value:v, label:v})), help:'Moving the status stamps the milestone dates below when they are empty.' },
+    { key:'orderedForProductionDate', label:'Production start', type:'date', value:o?.orderedForProductionDate || '' },
+    { key:'expectedShipDate', label:'Expected ship date', type:'date', value:o?.expectedShipDate || '' },
+    { key:'shippedDate', label:'Shipped on', type:'date', value:o?.shippedDate || '' },
+    { key:'carrier', label:'Carrier', type:'text', value:o?.carrier || '' },
+    { key:'trackingNumber', label:'Tracking number', type:'text', value:o?.trackingNumber || '' },
+    { key:'deliveredDate', label:'Delivered on', type:'date', value:o?.deliveredDate || '' },
+    { key:'installedDate', label:'Installed on (if applicable)', type:'date', value:o?.installedDate || '' },
   ];
 }
-function orderValuesToRecord(v, existing) {
-  return {
-    ...(existing || defaultOrder()),
-    orderNumber: (v.orderNumber || '').trim(),
-    orderDate: v.orderDate || '',
-    clientName: (v.clientName || '').trim(),
-    cityState: (v.cityState || '').trim(),
-    fixtureModel: (v.fixtureModel || '').trim(),
-    quantity: v.quantity || '',
-    fixtureDimensions: (v.fixtureDimensions || '').trim(),
-    colorTemperature: v.colorTemperature || '',
-    floorToCeilingHeight: (v.floorToCeilingHeight || '').trim(),
-    ceilingType: v.ceilingType || '',
-    desiredFinalHeight: (v.desiredFinalHeight || '').trim(),
-    cableLength: (v.cableLength || '').trim(),
-    driverLocation: v.driverLocation || '',
-    driverDistance: (v.driverDistance || '').trim(),
-    driverNotes: (v.driverNotes || '').trim(),
-    photosRequired: v.photosRequired || '',
-    ceilingPhotosRequired: v.ceilingPhotosRequired || '',
-    rendersRequired: v.rendersRequired || '',
-    notes: (v.notes || '').trim(),
-    technicalConfirmed: v.technicalConfirmed || '',
-    colombiaApproval: v.colombiaApproval || '',
-    productionStatus: v.productionStatus || ORDER_PRODUCTION_STATUSES[0],
-  };
+function orderValuesToRecord(v, existing, c) {
+  const base = existing ? { ...existing } : defaultOrder();
+  const text = k => (v[k] == null ? '' : String(v[k])).trim();
+  const out = { ...base };
+  for (const k of ['orderNumber','orderDate','clientName','projectId','saleId','contactPerson','contactPhone','deliveryAddressId','deliveryAddress','cityState','fixtureModel','quantity','fixtureDimensions','gridSize','finish','finishColor','colorTemperature','dimming','voltage','floorToCeilingHeight','ceilingType','mountingType','desiredFinalHeight','cableLength','driverLocation','driverDistance','driverNotes','siteNotes','notes','technicalConfirmedOn','colombiaApproval','colombiaApprovedOn','paymentReceivedOn','orderedForProductionDate','expectedShipDate','shippedDate','carrier','trackingNumber','deliveredDate','installedDate']) {
+    if (k in v) out[k] = text(k);
+  }
+  for (const k of ['plansReceived','photosReceived','ceilingPhotosReceived','renderApproved','techSheetSigned','technicalConfirmed']) if (k in v) out[k] = v[k] === true;
+  if (out.deliveryAddressId && c) { const a = (c.addresses || []).find(x => x.id === out.deliveryAddressId); if (a) { out.deliveryAddress = addressOneLine(a); if (!out.cityState) out.cityState = [a.city, a.state].filter(Boolean).join(', '); } }
+  if (out.technicalConfirmed && !out.technicalConfirmedOn) out.technicalConfirmedOn = localDateKey(new Date());
+  if (out.colombiaApproval === 'Approved' && !out.colombiaApprovedOn) out.colombiaApprovedOn = localDateKey(new Date());
+  applyOrderStatus(out, v.productionStatus || out.productionStatus || ORDER_PRODUCTION_STATUSES[0]);
+  return out;
 }
 function projectStage(c) {
   return normalizeStageId(c?.projectStage);
@@ -2078,12 +2164,22 @@ function applyProjectStage(c, p, stage, opts = {}) {
     if (!isClosedStage(p.stage)) p.closedFromStage = p.stage;
     p.closedAt = opts.closedOn ? new Date(`${opts.closedOn}T12:00:00`).toISOString() : (p.closedAt && isClosedStage(p.stage) ? p.closedAt : now);
     if (typeof opts.note === 'string') p.outcomeNote = opts.note;
+    // A closed project has nothing left to do: its next step goes, so it never nags in Follow-ups.
+    p.nextStep = ''; p.nextActionDue = '';
   } else {
     p.closedAt = ''; p.closedFromStage = '';
   }
   p.stage = stage; p.updatedAt = now;
   if (c) syncProjectMirror(c);
   return true;
+}
+// Closed = locked, like a sold or declined estimate: nothing on the project can change (name,
+// stage, next step, labels, note) until it is reopened. Estimates and renders cannot be tied to it.
+function projectLocked(p) { return projectClosed(p); }
+function openProjects(c) { return contactProjects(c).filter(p => !projectClosed(p)); }
+function closedProjectSummary(c, p) {
+  if (!projectClosed(p)) return '';
+  return `${p.stage === 'Won' ? 'Won' : 'Lost'}${p.closedAt ? ` · ${fmtDate(p.closedAt)}` : ''}${p.outcomeNote ? ` · ${p.outcomeNote}` : ''}`;
 }
 function reopenStageFor(p) {
   return p && p.closedFromStage && PROJECT_STAGES.some(st => st.id === p.closedFromStage) && !isClosedStage(p.closedFromStage) ? p.closedFromStage : 'Planning';
@@ -3156,19 +3252,7 @@ function mergeWithDefaults(incoming) {
         if (out.payments.length) recomputeSaleFromPayments(out);
         return out;
       }) : [];
-      c.orders = Array.isArray(c.orders) ? c.orders.map(order => ({
-        ...defaultOrder(),
-        ...order,
-        id: order?.id || cryptoId(),
-        orderedForProduction: order?.orderedForProduction === true,
-        orderedForProductionDate: order?.orderedForProductionDate || '',
-        delivered: order?.delivered === true,
-        deliveredDate: order?.deliveredDate || '',
-        installed: order?.installed === true,
-        installedDate: order?.installedDate || '',
-        createdAt: order?.createdAt || new Date().toISOString(),
-        createdByUserId: typeof order?.createdByUserId === 'string' ? order.createdByUserId : '',
-      })) : [];
+      c.orders = Array.isArray(c.orders) ? c.orders.filter(order => order && typeof order === 'object').map(normalizeOrder) : [];
       if (!Array.isArray(c.statusHistory) || c.statusHistory.length === 0) {
         // Anchor the initial status at the earliest known activity (first contact or createdAt or epoch fallback)
         const anchor = firstActivityIso(c) || c.createdAt || '2020-01-01T00:00:00Z';
@@ -3724,6 +3808,7 @@ async function cloudLoadFromBackend() {
     ui.leadsFilter = loadLeadsFilter(); invalidateDerivedCaches();
     ui.cloudLoaded = true; ui.cloudLoadRetries = 0; ui.cloudRevision = String(cloud.engine.lastSeq);
     ui.lastSyncStatus = 'ok'; cloud.ready = true;
+    if (pageIsStale()) handleStalePage(); else if (noteOwnBuild()) scheduleSync();
     renderAll();
     const rows = await cloud.engine.pull();
     if (rows.length) { cloud.engine.applyToState(state, rows); reconcileInPlace(state, mergeWithDefaults(state)); afterStateMerged(); ui.cloudRevision = String(cloud.engine.lastSeq); renderAll(); }
@@ -3784,6 +3869,7 @@ async function cloudPullLive() {
 async function cloudSyncToBackend() {
   syncTimer = null;
   if (!cloud.engine || !ui.cloudLoaded) { ui.lastSyncStatus = 'err'; renderSyncBadge(); scheduleSyncRetry(); return; }
+  if (pageIsStale()) { ui.lastSyncStatus = 'stale'; ui.unsynced = true; renderSyncBadge(); handleStalePage(); return; }
   try {
     ui.syncing = true; renderSyncBadge();
     // Automations keep the order they are listed in (same order as the web app); the position
@@ -4163,6 +4249,13 @@ async function desktopCheckPageUpdate() {
 function renderUpdateBanner() {
   const host = document.getElementById('update-banner');
   if (!host) return;
+  if (ui.stalePage && pageIsStale()) {
+    const d = desktopPageUpdates();
+    host.innerHTML = `<div class="update-card" data-testid="stale-page-banner"><div><strong>This copy of the CRM is behind the team (${esc(CRM_BUILD_BADGE)} · team on ${esc(ui.stalePage)})</strong><small>Saving is paused so an older copy cannot undo newer changes. ${d ? 'Reload to pick up the current build.' : 'Reload the page to pick up the current build.'}</small></div>
+      <div class="flex gap-2"><button type="button" class="btn btn-ember" data-action="reload-stale-page">Reload now</button></div></div>`;
+    host.querySelectorAll('[data-action="reload-stale-page"]').forEach(el => el.addEventListener('click', () => { if (d) d.checkPageUpdate().then(() => d.applyPageUpdate(), () => d.applyPageUpdate()); else location.reload(); }));
+    return;
+  }
   if (cloud.pageUpdate && cloud.pageUpdate.build) {
     const u = cloud.pageUpdate;
     host.innerHTML = `<div class="update-card" data-testid="page-update-banner"><div><strong>Build ${esc(u.build)} is ready</strong><small>${esc(u.notes || 'Reload to use it now; it also loads on its own next time the app opens.')}</small></div>
@@ -5166,8 +5259,40 @@ let _allSalesCache = null;
 // merge (reconcileInPlace) refills that same array in place — without this, a teammate's new or
 // removed contacts stayed invisible until something else happened to reassign the array.
 function invalidateDerivedCaches() { _visibleContactsCache = null; _allMeetingsCache = null; _allSalesCache = null; }
+// Every copy of the CRM records the newest page build the workspace has seen. A copy that is
+// behind it (a desktop app left open for weeks, a browser tab from last month) must not save:
+// an older page does not know newer fields and stages, and its "normalised" copy of a record
+// would silently undo them for everyone — a Won project read as Planning, a trashed lead revived.
+// Such a copy stops syncing, says so, and reloads itself into the current build.
+function buildSortKey(badge) {
+  const m = /(\d{4})-(\d{2})-(\d{2})\.(\d+)/.exec(String(badge || ''));
+  return m ? `${m[1]}-${m[2]}-${m[3]}.${String(m[4]).padStart(4, '0')}` : '';
+}
+function compareBuilds(a, b) { const ka = buildSortKey(a), kb = buildSortKey(b); return ka === kb ? 0 : (ka > kb ? 1 : -1); }
+function latestPageBuild() { return String(state?.workspaceSettings?.latestPageBuild || ''); }
+function pageIsStale() { return cloudMode() && !!buildSortKey(latestPageBuild()) && compareBuilds(latestPageBuild(), CRM_BUILD_BADGE) > 0; }
+function noteOwnBuild() {
+  if (!cloudMode() || !state || !state.workspaceSettings || pageIsStale()) return false;
+  if (compareBuilds(CRM_BUILD_BADGE, latestPageBuild()) <= 0) return false;
+  state.workspaceSettings.latestPageBuild = CRM_BUILD_BADGE;
+  return true;
+}
+function handleStalePage() {
+  if (!pageIsStale() || ui.stalePageHandled === latestPageBuild()) return;
+  ui.stalePageHandled = latestPageBuild();
+  ui.stalePage = latestPageBuild();
+  renderUpdateBanner();
+  const key = `lumexa_stale_reload_${latestPageBuild()}`;
+  let tried = false; try { tried = !!sessionStorage.getItem(key); } catch (e) {}
+  if (tried) return; // reloaded once already and still behind: leave the banner, do not loop
+  try { sessionStorage.setItem(key, '1'); } catch (e) {}
+  const d = desktopPageUpdates();
+  const go = () => { if (d) d.applyPageUpdate(); else location.reload(); };
+  if (d) d.checkPageUpdate().then(go, go); else setTimeout(go, 1500);
+}
 function afterStateMerged() {
   invalidateDerivedCaches();
+  if (pageIsStale()) handleStalePage(); else if (noteOwnBuild()) scheduleSync();
   if (ui.drawerContactId && !getContact(ui.drawerContactId)) {
     ui.drawerContactId = null;
     renderContactDrawer();
@@ -5624,12 +5749,13 @@ function renderSyncBadge() {
   const el = document.getElementById('sync-badge');
   if (!el) return;
   const dot = ui.syncing ? '●' : (ui.lastSyncStatus ? '●' : '○');
-  const color = ui.syncing ? '#facc15' : (ui.lastSyncStatus === 'ok' ? '#86efac' : (ui.lastSyncStatus === 'local' ? '#facc15' : (['err','conflict'].includes(ui.lastSyncStatus) ? '#fca5a5' : '#9ca3af')));
+  const color = ui.syncing ? '#facc15' : (ui.lastSyncStatus === 'ok' ? '#86efac' : (ui.lastSyncStatus === 'local' ? '#facc15' : (['err','conflict','stale'].includes(ui.lastSyncStatus) ? '#fca5a5' : '#9ca3af')));
   const label = ui.syncing ? 'syncing…'
     : (ui.lastSyncStatus === 'ok' ? (cloudMode() ? `${cloud.liveStatus === 'SUBSCRIBED' ? 'live' : 'checking every 20s'} · synced ${state.lastSync ? new Date(state.lastSync).toLocaleTimeString() : ''}` : `cloud synced ${state.lastSync ? new Date(state.lastSync).toLocaleTimeString() : ''}`)
     : (ui.lastSyncStatus === 'local' ? 'saved locally · cloud not connected'
     : (ui.lastSyncStatus === 'conflict' ? 'newer team changes — pull from cloud'
-    : (ui.lastSyncStatus === 'err' ? 'offline (browser autosave only)' : 'browser autosave only'))));
+    : (ui.lastSyncStatus === 'stale' ? `this copy is behind — reload to keep saving`
+    : (ui.lastSyncStatus === 'err' ? 'offline (browser autosave only)' : 'browser autosave only')))));
   el.innerHTML = `<span style="color:${color}">${dot}</span> <span>${esc(label)}</span>`;
 }
 
@@ -5742,26 +5868,26 @@ function renderProjectsCard(c) {
               <div class="proj-card ${selected && selected.id === p.id ? 'selected' : ''}" data-testid="project-row-${esc(p.id)}" data-pick-project-card="${esc(p.id)}">
                 <div class="proj-card-head">
                   <span class="stage-dot" style="background:${esc(st ? st.dot : '#999')}"></span>
-                  <input class="input proj-name" data-project-field="name" data-project-id="${esc(p.id)}" value="${esc(p.name)}" placeholder="Project ${i + 1} name — e.g. Lobby chandelier" aria-label="Project name" data-testid="project-name-${esc(p.id)}"/>
-                  <select class="select" data-project-field="stage" data-project-id="${esc(p.id)}" aria-label="Project stage" ${i === 0 ? 'data-testid="contact-project-stage"' : ''}>
+                  <input class="input proj-name" data-project-field="name" data-project-id="${esc(p.id)}" value="${esc(p.name)}" placeholder="Project ${i + 1} name — e.g. Lobby chandelier" aria-label="Project name" data-testid="project-name-${esc(p.id)}" ${projectLocked(p) ? 'disabled' : ''}/>
+                  ${projectLocked(p) ? `<span class="chip ${p.stage === 'Won' ? 'chip-won' : 'chip-lost'}" data-testid="project-closed-chip-${esc(p.id)}" title="Closed — reopen to change anything">${esc(p.stage)} · closed</span>` : `<select class="select" data-project-field="stage" data-project-id="${esc(p.id)}" aria-label="Project stage" ${i === 0 ? 'data-testid="contact-project-stage"' : ''}>
                     ${PROJECT_STAGES.map(stage => `<option value="${esc(stage.id)}" ${p.stage===stage.id?'selected':''}>${esc(stage.id)}</option>`).join('')}
-                  </select>
-                  <select class="select" data-project-field="brand" data-project-id="${esc(p.id)}" aria-label="Project brand" title="Which pipeline this project shows on" data-testid="project-brand-${esc(p.id)}">
+                  </select>`}
+                  <select class="select" data-project-field="brand" data-project-id="${esc(p.id)}" aria-label="Project brand" title="Which pipeline this project shows on" data-testid="project-brand-${esc(p.id)}" ${projectLocked(p) ? 'disabled' : ''}>
                     <option value="" ${!p.brand ? 'selected' : ''}>${esc(brandName(c))} (same as lead)</option>
                     ${Object.values(BRANDS).map(b => `<option value="${esc(b.key)}" ${p.brand === b.key ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}
                   </select>
                   <button type="button" class="btn btn-ghost" data-action="remove-project" data-project-id="${esc(p.id)}" title="Remove this project" aria-label="Remove project">${svgIcon('trash')}</button>
                 </div>
-                ${projectClosed(p) ? `<div class="text-xs text-ash mt-2 flex items-center gap-2 flex-wrap" data-testid="project-archived-${esc(p.id)}"><span class="chip ${p.stage === 'Won' ? 'chip-won' : 'chip-lost'}">${esc(p.stage)}</span><span>Archived${p.closedAt ? ` ${esc(fmtDate(p.closedAt))}` : ''}${p.outcomeNote ? ` · ${esc(p.outcomeNote)}` : ''}</span><button type="button" class="underline hover:text-ink" data-action="reopen-project" data-project-id="${esc(p.id)}">Reopen</button></div>` : ''}
+                ${projectClosed(p) ? `<div class="proj-closed mt-2 flex items-center justify-between gap-3 flex-wrap" data-testid="project-archived-${esc(p.id)}"><div class="text-xs text-ash"><strong class="text-ink">Closed · ${esc(closedProjectSummary(c, p))}</strong><br/>Archived with its estimates and renders. Nothing here changes until you reopen it.</div><button type="button" class="btn btn-ghost" data-action="reopen-project" data-project-id="${esc(p.id)}" data-testid="btn-reopen-card-${esc(p.id)}">${svgIcon('refresh')} Reopen</button></div>` : `
                 <div class="proj-card-next ${due && /overdue/i.test(due.label || '') ? 'late' : ''}">
                   <span class="label" style="margin:0">Next step</span>
                   <input class="input" data-project-field="nextStep" data-project-id="${esc(p.id)}" value="${esc(p.nextStep || '')}" placeholder="What should happen next on this project?"/>
                   <input type="datetime-local" class="input" data-project-field="nextActionDue" data-project-id="${esc(p.id)}" value="${esc(nextActionDueInputValue(p.nextActionDue))}" aria-label="Due"/>
-                </div>
+                </div>`}
                 <div class="project-label-picker">
-                  ${PROJECT_LABELS.map(label => `<button type="button" class="${p.labels.includes(label)?'active':''}" data-project-label="${esc(label)}" data-project-id="${esc(p.id)}">${esc(label)}</button>`).join('')}
+                  ${PROJECT_LABELS.map(label => `<button type="button" class="${p.labels.includes(label)?'active':''}" data-project-label="${esc(label)}" data-project-id="${esc(p.id)}" ${projectLocked(p) ? 'disabled' : ''}>${esc(label)}</button>`).join('')}
                 </div>
-                <textarea class="input mt-2" rows="2" data-project-field="notes" data-project-id="${esc(p.id)}" aria-label="Project note" placeholder="${p.stage === 'Delivering' ? 'Delivery date, installation details, who is on site…' : (projectClosed(p) ? 'How it went, anything to remember…' : 'Project note — scope, what is blocking, what is next')}">${esc(p.notes)}</textarea>
+                <textarea class="input mt-2" rows="2" data-project-field="notes" data-project-id="${esc(p.id)}" aria-label="Project note" ${projectLocked(p) ? 'disabled' : ''} placeholder="${p.stage === 'Delivering' ? 'Delivery date, installation details, who is on site…' : (projectClosed(p) ? 'How it went, anything to remember…' : 'Project note — scope, what is blocking, what is next')}">${esc(p.notes)}</textarea>
               </div>`; }).join('')}
             </div>`;
 }
@@ -5948,11 +6074,11 @@ function renderLumexaOrders() {
   if (ui.printOrderId) return renderOrderPrintView();
   const needle = String(ui.search || '').trim().toLowerCase();
   const orders = allOrders()
-    .filter(o => !needle || [o.orderNumber,o.contactName,o.fixtureModel,o.cityState].join(' ').toLowerCase().includes(needle))
+    .filter(o => !needle || [o.orderNumber,o.contactName,o.fixtureModel,o.cityState,o.finish,o.productionStatus,o.trackingNumber].join(' ').toLowerCase().includes(needle))
     .sort((a,b) => (b.orderDate||'').localeCompare(a.orderDate||''));
   return `
     <div class="flex items-start justify-between gap-5 mb-5">
-      <div><h2 class="serif text-3xl">Lumexa Orders</h2><p class="text-sm text-ash mt-1">Every production order logged across all projects, in one tracker. Fully editable from each project's contact card.</p></div>
+      <div><h2 class="serif text-3xl">Lumexa Orders</h2><p class="text-sm text-ash mt-1">Every production order across all projects: the technical sheet, the documentation received and where the piece stands. Edit from the lead's card.</p></div>
       <div class="flex items-center gap-2">
         <span class="chip chip-project">${orders.length} order${orders.length===1?'':'s'}</span>
         <button class="btn btn-ghost" data-action="export-orders-xlsx" data-testid="btn-export-orders-xlsx">${svgIcon('sheet')} Export .xlsx</button>
@@ -5966,12 +6092,13 @@ function renderLumexaOrders() {
             <th class="px-4 py-3 font-semibold">Order #</th>
             <th class="px-4 py-3 font-semibold">Date</th>
             <th class="px-4 py-3 font-semibold">Client</th>
-            <th class="px-4 py-3 font-semibold">Fixture</th>
-            <th class="px-4 py-3 font-semibold">Qty</th>
+            <th class="px-4 py-3 font-semibold">Piece</th>
+            <th class="px-4 py-3 font-semibold">Spec</th>
+            <th class="px-4 py-3 font-semibold">Docs</th>
             <th class="px-4 py-3 font-semibold">Status</th>
-            <th class="px-4 py-3 font-semibold">Ordered</th>
+            <th class="px-4 py-3 font-semibold">Production</th>
+            <th class="px-4 py-3 font-semibold">Ships</th>
             <th class="px-4 py-3 font-semibold">Delivered</th>
-            <th class="px-4 py-3 font-semibold">Installed</th>
             <th class="px-4 py-3 font-semibold"></th>
           </tr>
         </thead>
@@ -5981,12 +6108,13 @@ function renderLumexaOrders() {
               <td class="px-4 py-3 font-semibold">${esc(o.orderNumber || '—')}</td>
               <td class="px-4 py-3 mono">${fmtUtcDate(o.orderDate)}</td>
               <td class="px-4 py-3"><button class="btn btn-ghost" data-action="open-contact" data-id="${esc(o.contactId)}">${esc(o.contactName)}</button></td>
-              <td class="px-4 py-3">${esc(o.fixtureModel || '—')}</td>
-              <td class="px-4 py-3 mono">${esc(o.quantity || '—')}</td>
+              <td class="px-4 py-3">${esc(o.fixtureModel || '—')}${o.quantity ? ` × ${esc(o.quantity)}` : ''}</td>
+              <td class="px-4 py-3 text-xs">${esc([orderFinishLabel(o), o.colorTemperature, o.fixtureDimensions].filter(Boolean).join(' · ') || '—')}</td>
+              <td class="px-4 py-3 text-xs">${(() => { const d = orderDocsSummary(o); return d.missing.length ? `<span title="${esc('Missing: ' + d.missing.join(', '))}" style="color:var(--crm-ember)">${d.have.length}/${d.have.length + d.missing.length}</span>` : '<span class="text-ash">all in</span>'; })()}</td>
               <td class="px-4 py-3">${orderStatusChip(o.productionStatus)}</td>
-              <td class="px-4 py-3 text-center">${o.orderedForProduction ? '✓' : '—'}</td>
-              <td class="px-4 py-3 text-center">${o.delivered ? '✓' : '—'}</td>
-              <td class="px-4 py-3 text-center">${o.installed ? '✓' : '—'}</td>
+              <td class="px-4 py-3 mono">${o.orderedForProductionDate ? fmtUtcDate(o.orderedForProductionDate) : '—'}</td>
+              <td class="px-4 py-3 mono">${o.shippedDate ? fmtUtcDate(o.shippedDate) : (o.expectedShipDate ? `<span class="text-ash" title="expected">~${fmtUtcDate(o.expectedShipDate)}</span>` : '—')}</td>
+              <td class="px-4 py-3 mono">${o.deliveredDate ? fmtUtcDate(o.deliveredDate) : '—'}${o.installedDate ? `<div class="text-xs text-ash">inst. ${fmtUtcDate(o.installedDate)}</div>` : ''}</td>
               <td class="px-4 py-3 text-right"><button class="btn btn-ghost" data-action="tracker-view-print-order" data-order-id="${esc(o.id)}" data-contact-id="${esc(o.contactId)}" title="View & export PDF">${svgIcon('print')}</button></td>
             </tr>`).join('')}
         </tbody>
@@ -6001,6 +6129,8 @@ function renderOrderPrintView() {
     return `<div class="card p-8 text-center text-sm text-ash">Order not found.<div class="mt-3"><button class="btn btn-ghost" data-action="orders-back">Back to Lumexa Orders</button></div></div>`;
   }
   const field = (label, value) => `<div class="order-print-field"><div class="order-print-label">${esc(label)}</div><div class="order-print-value">${esc(value || '—')}</div></div>`;
+  const project = orderProject(contact, order);
+  const sale = orderSale(contact, order);
   return `
     <div class="no-print flex items-center justify-between gap-3 mb-5">
       <button class="btn btn-ghost" data-action="orders-back" data-testid="btn-orders-back">Back to Lumexa Orders</button>
@@ -6009,63 +6139,82 @@ function renderOrderPrintView() {
     <div id="printable-area" class="card p-8 print-page order-print-page">
       <div class="text-center mb-6">
         <div class="serif text-2xl">LUMEXA USA — PRODUCTION ORDER</div>
-        <div class="text-xs text-ash mt-1">USA → Colombia · All technical information must be confirmed before production.</div>
+        <div class="text-xs text-ash mt-1">Technical sheet · USA → Colombia · Every technical detail is confirmed with the client before production starts.</div>
       </div>
-      <div class="order-print-section-title">Order Information</div>
+      <div class="order-print-section-title">Order</div>
       <div class="order-print-grid">
         ${field('Order #', order.orderNumber)}
-        ${field('Order Date', order.orderDate ? fmtUtcDate(order.orderDate) : '')}
-        ${field('Client Name', order.clientName || contact.name)}
+        ${field('Order date', order.orderDate ? fmtUtcDate(order.orderDate) : '')}
+        ${field('Client', order.clientName || contact.name)}
+        ${field('Project', project ? projectName(contact, project) : '')}
+        ${field('Sales rep', userName(currentOwnerId(contact)).replace(' (you)', ''))}
+        ${field('Contact on site', [order.contactPerson, order.contactPhone].filter(Boolean).join(' · '))}
+        ${field('Delivery / installation address', order.deliveryAddress)}
         ${field('City / State', order.cityState)}
-        ${field('Fixture Model / Design', order.fixtureModel)}
+        ${sale && canViewFinancials() ? field('Estimate', `${sale.description || 'Estimate'} · ${fmtMoney(saleGrandTotal(sale))} · ${saleStatusLabel(sale)}`) : ''}
+        ${field('Payment received', order.paymentReceivedOn ? fmtUtcDate(order.paymentReceivedOn) : (sale && sale.paidOn ? fmtUtcDate(sale.paidOn) : 'Not yet'))}
+      </div>
+      <div class="order-print-section-title">The piece</div>
+      <div class="order-print-grid">
+        ${field('Design / model', order.fixtureModel)}
         ${field('Quantity', order.quantity)}
-        ${field('Fixture Dimensions', order.fixtureDimensions)}
-        ${field('Color Temperature', order.colorTemperature)}
+        ${field('Dimensions', order.fixtureDimensions)}
+        ${field('Grid', order.gridSize)}
+        ${field('Finish', orderFinishLabel(order))}
+        ${field('Colour temperature', order.colorTemperature)}
+        ${field('Dimming', order.dimming)}
+        ${field('Voltage', order.voltage)}
       </div>
-      <div class="order-print-section-title">Technical Information</div>
+      <div class="order-print-section-title">Installation site</div>
       <div class="order-print-grid">
-        ${field('Floor-to-Ceiling Height', order.floorToCeilingHeight)}
-        ${field('Ceiling Type', order.ceilingType)}
-        ${field('Desired Final Fixture Height', order.desiredFinalHeight)}
-        ${field('Required Suspension Cable Length', order.cableLength)}
-        ${field('Driver / Power Supply Location', order.driverLocation)}
-        ${field('Distance to Drivers (if remote)', order.driverDistance)}
-        ${field('Other Driver Location / Notes', order.driverNotes)}
+        ${field('Floor-to-ceiling height', order.floorToCeilingHeight)}
+        ${field('Ceiling type', order.ceilingType)}
+        ${field('Mounting', order.mountingType)}
+        ${field('Desired final height (bottom of the piece)', order.desiredFinalHeight)}
+        ${field('Suspension cable length', order.cableLength)}
+        ${field('Driver / power supply location', order.driverLocation)}
+        ${field('Distance to drivers (if remote)', order.driverDistance)}
+        ${field('Electrical point / driver notes', order.driverNotes)}
       </div>
-      <div class="order-print-section-title">Project Documentation — Required</div>
+      ${order.siteNotes ? `<div class="order-print-notes">${esc(order.siteNotes)}</div>` : ''}
+      <div class="order-print-section-title">Documentation received</div>
       <div class="order-print-grid">
-        ${field('Photos of Space', order.photosRequired)}
-        ${field('Ceiling / Electrical Point Photos', order.ceilingPhotosRequired)}
-        ${field('Renders / Plans', order.rendersRequired)}
+        ${field('Plans with measurements', order.plansReceived ? 'Received' : 'Missing')}
+        ${field('Photos of the space', order.photosReceived ? 'Received' : 'Missing')}
+        ${field('Ceiling / electrical point photos', order.ceilingPhotosReceived ? 'Received' : 'Missing')}
+        ${field('Render approved by the client', order.renderApproved ? 'Yes' : 'Not yet')}
+        ${field('Technical sheet confirmed by the client', order.techSheetSigned ? 'Yes' : 'Not yet')}
       </div>
-      <div class="order-print-section-title">Special Instructions</div>
+      <div class="order-print-section-title">Special instructions</div>
       <div class="order-print-notes">${esc(order.notes || '—')}</div>
-      <div class="order-print-section-title">Final Confirmation</div>
+      <div class="order-print-section-title">Approvals</div>
       <div class="order-print-grid">
-        ${field('Technical Information Confirmed', order.technicalConfirmed)}
-        ${field('Colombia Approval', order.colombiaApproval)}
-        ${field('Production Status', order.productionStatus)}
+        ${field('Technical information confirmed', order.technicalConfirmed ? `Yes${order.technicalConfirmedOn ? ' — ' + fmtUtcDate(order.technicalConfirmedOn) : ''}` : 'No')}
+        ${field('Production approval (Colombia)', order.colombiaApproval ? `${order.colombiaApproval}${order.colombiaApproval === 'Approved' && order.colombiaApprovedOn ? ' — ' + fmtUtcDate(order.colombiaApprovedOn) : ''}` : '')}
       </div>
-      <div class="order-print-section-title">Production Tracking</div>
+      <div class="order-print-section-title">Production tracking</div>
       <div class="order-print-grid">
-        ${field('Ordered for Production', order.orderedForProduction ? `Yes${order.orderedForProductionDate ? ' — ' + fmtUtcDate(order.orderedForProductionDate) : ''}` : 'No')}
-        ${field('Delivered', order.delivered ? `Yes${order.deliveredDate ? ' — ' + fmtUtcDate(order.deliveredDate) : ''}` : 'No')}
-        ${field('Installation (if applicable)', order.installed ? `Yes${order.installedDate ? ' — ' + fmtUtcDate(order.installedDate) : ''}` : 'No')}
+        ${field('Status', order.productionStatus)}
+        ${field('Production start', order.orderedForProductionDate ? fmtUtcDate(order.orderedForProductionDate) : '')}
+        ${field('Expected ship date', order.expectedShipDate ? fmtUtcDate(order.expectedShipDate) : '')}
+        ${field('Shipped', order.shippedDate ? `${fmtUtcDate(order.shippedDate)}${order.carrier ? ' · ' + order.carrier : ''}${order.trackingNumber ? ' · ' + order.trackingNumber : ''}` : '')}
+        ${field('Delivered', order.deliveredDate ? fmtUtcDate(order.deliveredDate) : '')}
+        ${field('Installed (if applicable)', order.installedDate ? fmtUtcDate(order.installedDate) : '')}
       </div>
     </div>`;
 }
 function printOrder() { requestAnimationFrame(() => window.print()); }
 function exportOrdersXlsx() {
   const rows = allOrders().map(o => ({
-    'Order #': o.orderNumber, 'Order Date': o.orderDate, 'Client': o.contactName, 'City/State': o.cityState,
-    'Fixture': o.fixtureModel, 'Qty': o.quantity, 'Dimensions': o.fixtureDimensions, 'Color Temp': o.colorTemperature,
-    'Floor-to-Ceiling': o.floorToCeilingHeight, 'Ceiling Type': o.ceilingType, 'Cable Length': o.cableLength,
-    'Driver Location': o.driverLocation, 'Driver Distance': o.driverDistance,
-    'Technical Confirmed': o.technicalConfirmed, 'Colombia Approval': o.colombiaApproval, 'Production Status': o.productionStatus,
-    'Ordered for Production': o.orderedForProduction ? 'Yes' : 'No', 'Ordered Date': o.orderedForProductionDate,
-    'Delivered': o.delivered ? 'Yes' : 'No', 'Delivered Date': o.deliveredDate,
-    'Installed': o.installed ? 'Yes' : 'No', 'Installed Date': o.installedDate,
-    'Notes': o.notes,
+    'Order #': o.orderNumber, 'Order Date': o.orderDate, 'Client': o.contactName, 'Contact on site': o.contactPerson, 'Contact phone': o.contactPhone,
+    'Delivery address': o.deliveryAddress, 'City/State': o.cityState,
+    'Design': o.fixtureModel, 'Qty': o.quantity, 'Dimensions': o.fixtureDimensions, 'Grid': o.gridSize, 'Finish': orderFinishLabel(o), 'Colour temperature': o.colorTemperature, 'Dimming': o.dimming, 'Voltage': o.voltage,
+    'Floor-to-ceiling': o.floorToCeilingHeight, 'Ceiling type': o.ceilingType, 'Mounting': o.mountingType, 'Final height': o.desiredFinalHeight, 'Cable length': o.cableLength,
+    'Driver location': o.driverLocation, 'Driver distance': o.driverDistance, 'Driver notes': o.driverNotes, 'Site notes': o.siteNotes,
+    'Plans received': o.plansReceived ? 'Yes' : 'No', 'Photos received': o.photosReceived ? 'Yes' : 'No', 'Ceiling photos received': o.ceilingPhotosReceived ? 'Yes' : 'No', 'Render approved': o.renderApproved ? 'Yes' : 'No', 'Technical sheet signed': o.techSheetSigned ? 'Yes' : 'No',
+    'Technical confirmed': o.technicalConfirmed ? 'Yes' : 'No', 'Technical confirmed on': o.technicalConfirmedOn, 'Colombia approval': o.colombiaApproval, 'Approved on': o.colombiaApprovedOn, 'Payment received on': o.paymentReceivedOn,
+    'Status': o.productionStatus, 'Production start': o.orderedForProductionDate, 'Expected ship': o.expectedShipDate, 'Shipped': o.shippedDate, 'Carrier': o.carrier, 'Tracking': o.trackingNumber, 'Delivered': o.deliveredDate, 'Installed': o.installedDate,
+    'Special instructions': o.notes,
   }));
   downloadSheet(`lumexa-orders-${exportStamp()}.xlsx`, rows, 'Order Tracker');
 }
@@ -9224,27 +9373,29 @@ function renderCommunicationHistory(calls) {
 }
 
 function orderStatusChip(status) {
-  const tone = status === 'Completed' ? 'chip-paid' : (status === 'Shipped' || status === 'Ready to Ship' ? 'chip-project' : (status === 'Pending Technical Information' ? 'chip-cold' : 'chip-warm'));
+  const tone = status === 'Completed' || status === 'Installed' || status === 'Delivered' ? 'chip-paid' : (['Shipped','Ready to ship'].includes(status) ? 'chip-project' : (status === 'Awaiting technical info' ? 'chip-cold' : 'chip-warm'));
   return `<span class="chip ${tone}">${esc(status || ORDER_PRODUCTION_STATUSES[0])}</span>`;
 }
-function renderOrderRow(o) {
+function renderOrderRow(o, c) {
+  const docs = orderDocsSummary(o);
+  const spec = [o.fixtureDimensions, orderFinishLabel(o), o.colorTemperature, o.dimming && o.dimming !== 'TRIAC (standard)' ? o.dimming : ''].filter(Boolean).join(' · ');
+  const milestones = [['orderedForProductionDate','Production'], ['expectedShipDate','Ships'], ['shippedDate','Shipped'], ['deliveredDate','Delivered'], ['installedDate','Installed']].filter(([k]) => o[k]).map(([k, l]) => `${l} ${fmtUtcDate(o[k])}`).join(' · ');
+  const project = c ? orderProject(c, o) : null;
   return `
     <div class="py-3" data-testid="order-row-${o.id}">
       <div class="flex items-center justify-between gap-3">
         <div class="min-w-0">
-          <div class="text-sm font-semibold">${esc(o.orderNumber || 'Order')} · ${esc(o.fixtureModel || 'Fixture TBD')}${o.quantity ? ` × ${esc(o.quantity)}` : ''}</div>
-          <div class="text-xs text-ash mono mt-0.5">${fmtUtcDate(o.orderDate)} ${orderStatusChip(o.productionStatus)}</div>
+          <div class="text-sm font-semibold">${esc(o.orderNumber || 'Order')} · ${esc(o.fixtureModel || 'Design TBD')}${o.quantity ? ` × ${esc(o.quantity)}` : ''}${project ? ` <span class="text-ash font-normal">· ${esc(projectName(c, project))}</span>` : ''}</div>
+          <div class="text-xs text-ash mt-0.5">${esc(spec || 'Spec not filled in yet')}</div>
+          <div class="text-xs text-ash mono mt-0.5">${fmtUtcDate(o.orderDate)}${milestones ? ` · ${esc(milestones)}` : ''}</div>
+          ${docs.missing.length ? `<div class="text-xs mt-1" style="color:var(--crm-ember)">Missing: ${esc(docs.missing.join(', '))}</div>` : '<div class="text-xs mt-1 text-ash">All documentation in.</div>'}
         </div>
         <div class="flex items-center gap-2 shrink-0">
+          <select class="select" style="width:auto" data-action="order-status" data-order-id="${o.id}" data-testid="order-status-${o.id}" aria-label="Order status">${ORDER_PRODUCTION_STATUSES.map(s => `<option value="${esc(s)}" ${o.productionStatus === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
           <button class="btn btn-ghost" data-action="view-print-order" data-order-id="${o.id}" data-testid="btn-print-order-${o.id}" title="View & export PDF">${svgIcon('print')}</button>
           <button class="btn btn-ghost" data-action="edit-order" data-order-id="${o.id}" data-testid="btn-edit-order-${o.id}" title="Edit">${svgIcon('pencil')}</button>
           <button class="btn btn-danger" data-action="delete-order" data-order-id="${o.id}" title="Delete">${svgIcon('trash')}</button>
         </div>
-      </div>
-      <div class="flex items-center gap-4 mt-2 text-xs flex-wrap">
-        <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" data-action="toggle-order-flag" data-order-id="${o.id}" data-flag="orderedForProduction" ${o.orderedForProduction?'checked':''}/> Ordered for production${o.orderedForProduction && o.orderedForProductionDate ? ` · ${fmtUtcDate(o.orderedForProductionDate)}` : ''}</label>
-        <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" data-action="toggle-order-flag" data-order-id="${o.id}" data-flag="delivered" ${o.delivered?'checked':''}/> Delivered${o.delivered && o.deliveredDate ? ` · ${fmtUtcDate(o.deliveredDate)}` : ''}</label>
-        <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" data-action="toggle-order-flag" data-order-id="${o.id}" data-flag="installed" ${o.installed?'checked':''}/> Installation (if applicable)${o.installed && o.installedDate ? ` · ${fmtUtcDate(o.installedDate)}` : ''}</label>
       </div>
     </div>`;
 }
@@ -9256,7 +9407,7 @@ function renderOrdersSection(c, orders) {
           <button class="btn btn-primary" data-action="add-order" data-testid="btn-add-order">${svgIcon('plus')} Add order</button>
         </div>
         <div class="mt-4 divide-row">
-          ${orders.length === 0 ? `<div class="text-sm text-ash py-4">No production orders yet.</div>` : orders.map(o => renderOrderRow(o)).join('')}
+          ${orders.length === 0 ? `<div class="text-sm text-ash py-4">No production orders yet. An order carries the technical sheet: the piece, the site, the documentation and the production milestones.</div>` : orders.map(o => renderOrderRow(o, c)).join('')}
         </div>
       </section>`;
 }
@@ -9315,12 +9466,12 @@ function drawerHeadHtml(c, moreLoggingHtml) {
             ? `<button class="btn btn-primary" data-action="reopen-project" data-project-id="${esc(p.id)}" data-testid="btn-reopen-project">Reopen project</button>`
             : `<button class="btn btn-primary" data-action="advance-stage" data-testid="btn-advance-stage" ${next ? '' : 'disabled'}>${next === 'Won' ? 'Mark as won' : (next ? `Move to ${esc(next)}` : 'On hold')}</button><button class="btn btn-ghost" data-action="mark-lost" data-project-id="${esc(p.id)}" data-testid="btn-mark-lost" title="Close this project as lost and archive it">Mark lost</button>`)
             : `<button class="btn btn-primary" data-action="add-project" data-testid="btn-add-project-head">${svgIcon('plus')} Start a project</button>`}
-          <button class="btn btn-ghost" data-action="add-render-request" data-testid="btn-add-render-request-head">Request render</button>
+          ${p && projectClosed(p) ? '' : `<button class="btn btn-ghost" data-action="add-render-request" data-testid="btn-add-render-request-head">Request render</button>`}
           <label class="reassign"><span>${svgIcon('users')} ${esc(userName(currentOwnerId(c)).replace(' (you)', ''))}</span>
             <select data-owner-select data-testid="contact-owner-select" aria-label="Reassign lead"><option value="">Unassigned</option>${rosterUsers().map(user => `<option value="${esc(user.id)}" ${currentOwnerId(c)===user.id?'selected':''}>${esc(user.name || user.email || 'Teammate')}</option>`).join('')}</select></label>
           <button class="btn btn-ghost" data-action="open-full-view" data-testid="btn-open-full-view" title="Open this lead as a full page">${svgIcon('columns')} Full view</button>
         </div>
-        <div class="nextstep-card ${holderDue && (holderDue.tone === 'text-ember' || /overdue/i.test(holderDue.label || '')) ? 'late' : ''}" data-testid="nextstep-card">
+        ${p && projectClosed(p) ? `<div class="nextstep-card" data-testid="nextstep-closed"><div class="eyebrow">${esc(projectName(c, p))} · closed</div><div class="text-sm mt-1"><strong>${esc(closedProjectSummary(c, p))}</strong> — archived with its estimates and renders. Reopen it to add a next step, an estimate or a render.</div></div>` : `<div class="nextstep-card ${holderDue && (holderDue.tone === 'text-ember' || /overdue/i.test(holderDue.label || '')) ? 'late' : ''}" data-testid="nextstep-card">
           <div class="eyebrow">Next step${p ? ` · ${esc(projectName(c, p))}` : ''}${holderDue ? ` · ${esc(holderDue.label)}` : ''}</div>
           <div class="nextstep-row">
             ${p ? `<input class="input" data-project-field="nextStep" data-project-id="${esc(p.id)}" data-testid="contact-nextstep-input" value="${esc(p.nextStep||'')}" placeholder="What should happen next on this project?"/>
@@ -9332,7 +9483,7 @@ function drawerHeadHtml(c, moreLoggingHtml) {
             <button class="btn btn-primary" data-action="complete-next-action" data-id="${esc(c.id)}" ${p ? `data-project-id="${esc(p.id)}"` : ''} data-testid="btn-next-done">Done</button>
             <button class="btn btn-ghost" data-action="snooze-next" data-testid="btn-next-snooze">Snooze to tomorrow</button>
           </div>
-        </div>
+        </div>`}
         <div class="logstrip" data-testid="drawer-logstrip">
           <textarea id="quick-log-notes" rows="2" placeholder="Log a call, WhatsApp, email or note…">${esc(ui.quickLogNotes || '')}</textarea>
           <div class="logstrip-row">
@@ -10651,6 +10802,7 @@ function bindPageHandlers() {
   bindPageHandlersRest();
 }
 function planNextActionFor(contact, project = nextStepTarget(contact)) {
+  if (project && projectLocked(project)) { toast('This project is closed — reopen it to plan a next step.'); return; }
   {
     const holder = project || contact;
     const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1); tomorrow.setHours(9, 0, 0, 0);
@@ -10988,6 +11140,7 @@ function bindDrawerHandlers() {
   document.querySelectorAll('[data-action="snooze-next"]').forEach(el => el.addEventListener('click', () => {
     const t = new Date(); t.setDate(t.getDate() + 1); t.setHours(9, 0, 0, 0);
     const holder = drawerProject(c) || c;
+    if (holder !== c && projectLocked(holder)) { toast('This project is closed — reopen it to plan a next step.'); return; }
     holder.nextActionDue = localDatetimeValue(t);
     if (holder !== c) { holder.updatedAt = new Date().toISOString(); syncProjectMirror(c); }
     saveState(); renderContactDrawer(); if (ui.page !== 'contacts') renderPage(); else updateContactsList();
@@ -11008,6 +11161,7 @@ function bindDrawerHandlers() {
     const label = el.getAttribute('data-project-label');
     const p = findProject(c, el.getAttribute('data-project-id'));
     if (!PROJECT_LABELS.includes(label) || !p) return;
+    if (projectLocked(p)) { toast('This project is closed — reopen it to make changes.'); return; }
     p.labels = p.labels.includes(label) ? p.labels.filter(item => item !== label) : [...p.labels, label];
     p.updatedAt = new Date().toISOString();
     syncProjectMirror(c);
@@ -11019,6 +11173,7 @@ function bindDrawerHandlers() {
       const p = findProject(c, el.getAttribute('data-project-id'));
       const field = el.getAttribute('data-project-field');
       if (!p || !['name','stage','brand','notes','nextStep','nextActionDue'].includes(field)) return;
+      if (projectLocked(p)) { toast('This project is closed — reopen it to make changes.'); return; }
       if (field === 'stage' && !PROJECT_STAGES.some(stage => stage.id === el.value)) return;
       if (field === 'brand' && !(el.value === '' || BRANDS[el.value])) return;
       if (p[field] === el.value) return;
@@ -11589,7 +11744,7 @@ function bindDrawerHandlers() {
         fields: [
           { key:'description', label:'Render description', type:'text', placeholder:'e.g. Kitchen pendant options' },
           { key:'date', label:'Sent on', type:'date', value: today },
-          ...(contactProjects(c).length ? [{ key:'projectId', label:'Project', type:'select', value: (drawerProject(c) || primaryProject(c))?.id || '', options: [{ value:'', label:'— not tied to a project' }, ...contactProjects(c).map(p => ({ value:p.id, label:projectName(c, p) }))] }] : []),
+          ...(contactProjects(c).length ? [{ key:'projectId', label:'Project', type:'select', value: (() => { const d = drawerProject(c); return d && !projectClosed(d) ? d.id : (openProjects(c)[0]?.id || ''); })(), options: [{ value:'', label:'— not tied to a project' }, ...openProjects(c).map(p => ({ value:p.id, label:projectName(c, p) }))], help: openProjects(c).length < contactProjects(c).length ? 'Closed projects are not listed — reopen one to add to it.' : '' }] : []),
           { key:'notes', label:'Notes (optional)', type:'textarea', rows:3, placeholder:'What was included and what should happen next?' },
         ],
         submitLabel: 'Add render',
@@ -11656,7 +11811,7 @@ function bindDrawerHandlers() {
           { key:'shipping', label:'Shipping (USD)', type:'number', step:'0.01', min:0, placeholder:'0.00', help:'Part of what the client pays, but no commission and not counted in sales totals.' },
           { key:'installation', label:'Installation (USD)', type:'number', step:'0.01', min:0, placeholder:'0.00', help:'Recorded only — no commission, not counted in sales totals.' },
           { key:'date', label:'Logged on', type:'date', value: today },
-          ...(contactProjects(c).length ? [{ key:'projectId', label:'Project', type:'select', value: (drawerProject(c) || primaryProject(c))?.id || '', options: [{ value:'', label:'— not tied to a project' }, ...contactProjects(c).map(p => ({ value:p.id, label:projectName(c, p) }))] }] : []),
+          ...(contactProjects(c).length ? [{ key:'projectId', label:'Project', type:'select', value: (() => { const d = drawerProject(c); return d && !projectClosed(d) ? d.id : (openProjects(c)[0]?.id || ''); })(), options: [{ value:'', label:'— not tied to a project' }, ...openProjects(c).map(p => ({ value:p.id, label:projectName(c, p) }))], help: openProjects(c).length < contactProjects(c).length ? 'Closed projects are not listed — reopen one to add to it.' : '' }] : []),
           ...(saleOptionChoices(c, null).length > 1 ? [{ key:'optionOf', label:'Part of a set of options?', type:'select', value:'', options: saleOptionChoices(c, null), help:'Pick this when the client will choose between this and another open estimate (e.g. two fixture options for the same room). A set counts as one estimate in the pipeline and in totals; when one sells, the others are archived as not chosen.' }] : []),
         ],
         submitLabel: 'Add estimate',
@@ -11812,13 +11967,13 @@ function bindDrawerHandlers() {
     el.addEventListener('click', () => {
       openModal({
         title: 'Add production order',
-        subtitle: 'Fully editable — matches the Lumexa USA order form. Export it as a PDF once saved.',
-        fields: orderModalFields({ clientName: c.name || '' }),
+        subtitle: 'The technical sheet and the production tracker in one: the piece, the site, what has been received, and where it stands. Export it as a PDF once saved.',
+        fields: orderModalFields({ clientName: c.name || '' }, c),
         submitLabel: 'Add order',
         onSubmit: v => {
-          if (!v.orderNumber.trim() && !v.fixtureModel.trim()) { toast('Add at least an order number or fixture model.'); return false; }
+          if (!String(v.orderNumber || '').trim() && !String(v.fixtureModel || '').trim()) { toast('Add at least an order number or a design.'); return false; }
           c.orders = c.orders || [];
-          const record = orderValuesToRecord(v, null);
+          const record = orderValuesToRecord(v, null, c);
           record.id = cryptoId();
           record.createdAt = new Date().toISOString();
           record.createdByUserId = ui.currentUser?.id || '';
@@ -11835,10 +11990,10 @@ function bindDrawerHandlers() {
       if (!o) return;
       openModal({
         title: `Edit order${o.orderNumber ? ` ${o.orderNumber}` : ''}`,
-        fields: orderModalFields(o),
+        fields: orderModalFields(o, c),
         submitLabel: 'Save order',
         onSubmit: v => {
-          Object.assign(o, orderValuesToRecord(v, o));
+          Object.assign(o, orderValuesToRecord(v, o, c));
           saveState(); renderContactDrawer();
           toast('Order updated.');
         },
@@ -11853,14 +12008,12 @@ function bindDrawerHandlers() {
       toastUndo('Production order moved to the trash.', [entryId]);
     });
   });
-  document.querySelectorAll('[data-action="toggle-order-flag"]').forEach(el => {
+  document.querySelectorAll('[data-action="order-status"]').forEach(el => {
     el.addEventListener('change', () => {
       const o = (c.orders || []).find(x => x.id === el.getAttribute('data-order-id'));
-      if (!o) return;
-      const flag = el.getAttribute('data-flag');
-      o[flag] = el.checked;
-      o[`${flag}Date`] = el.checked ? localDateKey(new Date()) : '';
+      if (!o || !applyOrderStatus(o, el.value)) return;
       saveState(); renderContactDrawer();
+      toast(`Order ${o.orderNumber || ''} → ${o.productionStatus}.`);
     });
   });
   document.querySelectorAll('[data-action="view-print-order"]').forEach(el => {

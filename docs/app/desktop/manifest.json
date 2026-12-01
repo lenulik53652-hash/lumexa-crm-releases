@@ -1,7 +1,7 @@
 {
-  "build": "2026-11-18.2",
-  "file": "builds/page-2026-11-18.2.html",
-  "sha256": "f91255f08775d0f9ae826deb8359bb2ca33bda08fbe92875e1e24e574a01d7b5",
+  "build": "2026-12-01.2",
+  "file": "builds/page-2026-12-01.2.html",
+  "sha256": "34ce8eea468d080f1b08ee06aa021aef131517fafcec0844144a692f0436bc21",
   "minShell": "1.1.9",
-  "publishedAt": "2026-11-19T00:02:49.255Z"
+  "publishedAt": "2026-12-01T21:07:24.718Z"
 }
