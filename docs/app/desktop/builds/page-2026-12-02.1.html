@@ -148,6 +148,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     calendarEvent: 'calendarEvents',
     salesActivity: 'salesActivities',
     activity: 'activity',
+    trashItem: 'trash', // deleted records waiting for a restore (see the trash in the CRM)
   };
   const REPORT_KINDS = { dailyReport: 'dailyReports', weeklyReport: 'weeklyReports', monthlyReport: 'monthlyReports' };
   const PER_USER_KINDS = { payRate: 'payRates', payPlan: 'payPlans', userPref: 'userPrefs' };
@@ -522,12 +523,27 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       return summary;
     }
 
+    // The estimates of a deleted lead, as this device last saw them (soft-deleted rows stay in
+    // the mirror). Restoring the lead puts them back; people who may not see a sale never hold it.
+    deletedSalesFor(contactId) {
+      const out = [];
+      for (const row of this.mirror.values()) {
+        if (row.kind !== 'sale' || !row.deleted_at || !isObject(row.data) || String(row.data.contactId) !== String(contactId)) continue;
+        const { contactId: _cid, ...sale } = row.data;
+        out.push({ ...clone(sale), id: row.id });
+      }
+      return out;
+    }
+
     // Apply rows (from pull() or push().merged) onto the live state object in place.
     // Returns the set of contact ids touched (for targeted re-rendering).
     applyToState(state, rows) {
       const touched = new Set();
       state.contacts = Array.isArray(state.contacts) ? state.contacts : [];
       state.tombstones = Array.isArray(state.tombstones) ? state.tombstones : [];
+      // A row that arrives alive again was restored (from the trash) on another device: its
+      // tombstone must go, or the next merge here would strip it and the next push re-delete it.
+      const untomb = (id) => { for (let i = state.tombstones.length - 1; i >= 0; i--) if (state.tombstones[i] && state.tombstones[i].id === id) state.tombstones.splice(i, 1); };
       const index = () => new Map(state.contacts.map((c, i) => [String(c.id), i]));
       let byId = index();
       const ensureList = (field) => { if (!Array.isArray(state[field])) state[field] = []; return state[field]; };
@@ -540,6 +556,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
             if (i != null) { state.contacts.splice(i, 1); byId = index(); }
             if (!state.tombstones.some(t => t && t.id === row.id)) state.tombstones.push({ id: row.id, deletedAt: row.deleted_at });
           } else {
+            untomb(row.id);
             const existing = i != null ? state.contacts[i] : null;
             const next = { ...data, id: row.id, sales: existing ? existing.sales : [] };
             if (existing) { for (const k of Object.keys(existing)) if (!(k in next)) delete existing[k]; Object.assign(existing, next); }
@@ -559,6 +576,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
             touched.add(String(contactId));
           }
           if (row.deleted_at && !state.tombstones.some(t => t && t.id === row.id)) state.tombstones.push({ id: row.id, deletedAt: row.deleted_at });
+          else if (!row.deleted_at) untomb(row.id);
         } else if (row.kind === 'settings') {
           state.settings = { ...data, payRates: (state.settings && state.settings.payRates) || {} };
         } else if (row.kind === 'payRate') {
@@ -580,8 +598,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
           const list = ensureList(LIST_KINDS[row.kind]);
           const j = list.findIndex(x => x && String(x.id) === row.id);
           if (row.deleted_at) { if (j >= 0) list.splice(j, 1); if (!state.tombstones.some(t => t && t.id === row.id)) state.tombstones.push({ id: row.id, deletedAt: row.deleted_at }); }
-          else if (j >= 0) list[j] = { ...data, id: row.id };
-          else list.push({ ...data, id: row.id });
+          else { untomb(row.id); if (j >= 0) list[j] = { ...data, id: row.id }; else list.push({ ...data, id: row.id }); }
         }
       }
       return touched;
@@ -1022,6 +1039,17 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     .kbd { font-family:'JetBrains Mono', monospace; font-size:11px; padding:2px 6px; background:var(--crm-sand); border-radius:7px; color:var(--crm-ash-dark); }
     .grain { background-image: radial-gradient(rgba(11,15,20,0.05) 1px, transparent 1px); background-size: 18px 18px; }
     .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background:var(--crm-ink); color:var(--crm-paper-soft); padding:10px 16px; border-radius:10px; font-size:13px; z-index:80; box-shadow:0 10px 30px rgba(15,23,42,0.25); }
+    .toast-undo-btn { margin-left: 12px; padding: 3px 10px; border-radius: 999px; background: var(--crm-paper-soft); color: var(--crm-ink); font-weight: 600; font-size: 12px; }
+    .toast-undo-btn:hover { background: #fff; }
+    .proj-closed { padding:10px 12px; border-radius:10px; background:var(--crm-sand); }
+    .order-form-section { font-size:10px; letter-spacing:.16em; text-transform:uppercase; color:var(--crm-ember); margin-top:14px; padding-top:10px; border-top:1px solid var(--crm-sand); }
+    .proj-card input:disabled, .proj-card select:disabled, .proj-card textarea:disabled { opacity:.7; cursor:not-allowed; }
+    .project-label-picker button:disabled { opacity:.45; cursor:not-allowed; }
+    .trash-row { display:flex; align-items:center; gap:14px; padding:12px 16px; border-top:1px solid var(--crm-sand); }
+    .trash-row:first-child { border-top:0; }
+    .trash-kind { font-size:10px; letter-spacing:.14em; text-transform:uppercase; color:var(--crm-ash); min-width:7.5rem; }
+    .trash-title { font-weight:600; }
+    .trash-meta { font-size:12px; color:var(--crm-ash); }
     .modal-bg { position:fixed; inset:0; background: rgba(11,15,20,0.5); z-index:60; backdrop-filter: blur(2px); }
     .modal-card { position:fixed; top:50%; left:50%; transform: translate(-50%,-50%); width:480px; max-width:92vw; background:var(--crm-surface); border:1px solid var(--crm-line); border-radius:var(--crm-r-lg); z-index:61; box-shadow: 0 30px 80px rgba(15,23,42,0.24); max-height:90vh; overflow-y:auto; }
     details > summary { list-style: none; cursor: pointer; }
@@ -1462,7 +1490,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
 
 const STORAGE_KEY = 'lumexa_crm_state_v2';
 const CLOUD_BASE_STORAGE_KEY = 'lumexa_crm_cloud_base_v1';
-const CRM_BUILD_BADGE = 'build 2026-11-18.1';
+const CRM_BUILD_BADGE = 'build 2026-12-02.1';
 /* ----------------- time zone -----------------
    Every day, week and month boundary and every displayed time follows the workspace time zone
    (Settings → Workspace), Miami by default, so the whole team sees one calendar wherever a
@@ -1542,6 +1570,7 @@ function defaultState() {
   return {
     contacts: [],
     tombstones: [],
+    trash: [],
     tasks: [
       {
         id: cryptoId(),
@@ -1986,9 +2015,19 @@ function nextStageId(stage) {
 }
 const PROJECT_LABELS = ['Waiting on client','Waiting on production','Waiting on payment','Urgent'];
 // Order form option lists — mirrors the "Lists" tab of the Lumexa USA order form template.
-const ORDER_CEILING_TYPES = ['Drywall','Concrete','Wood','Metal structure','Other'];
+const ORDER_CEILING_TYPES = ['Drywall','Concrete','Wood','Metal structure','Suspended / drop ceiling','Other'];
+const ORDER_MOUNTING_TYPES = ['Surface canopy','Recessed canopy','Junction box','Track / rail','Wall mount','Other'];
 const ORDER_DRIVER_LOCATIONS = ['Concealed in ceiling / drywall','Electrical room / remote location','Canopy','Other'];
-const ORDER_PRODUCTION_STATUSES = ['Pending Technical Information','Ready for Production','In Production','Quality Control','Ready to Ship','Shipped','Completed'];
+const ORDER_FINISHES = ['Natural aluminum','Anodized aluminum','Brass','Copper','Other'];
+const ORDER_COLOR_TEMPS = ['2300K','2600K','3200K','Other'];
+const ORDER_DIMMING = ['TRIAC (standard)','DALI','0–10V','Not dimmable','Other'];
+const ORDER_VOLTAGES = ['120V','277V','220–240V','Other'];
+// One status carries the order from the technical sheet to the installed piece. Moving it stamps
+// the matching milestone date (production start, shipped, delivered, installed).
+const ORDER_PRODUCTION_STATUSES = ['Awaiting technical info','Ready for production','In production','Quality control','Ready to ship','Shipped','Delivered','Installed','Completed'];
+const ORDER_LEGACY_STATUS = { 'Pending Technical Information':'Awaiting technical info', 'Ready for Production':'Ready for production', 'In Production':'In production', 'Quality Control':'Quality control', 'Ready to Ship':'Ready to ship' };
+const ORDER_STATUS_RANK = Object.fromEntries(ORDER_PRODUCTION_STATUSES.map((s, i) => [s, i]));
+const ORDER_LEAD_TIME_DAYS = 60; // "up to 2 months from payment"
 // Each contact belongs to exactly one brand (c.brand); the sidebar switcher scopes almost
 // everything a person looks at (contacts, dashboard, calendar, action stream, reports) to
 // whichever brand is active. Payout/commission totals are the one deliberate exception — they
@@ -2051,74 +2090,132 @@ function brandChipHtml(c) {
    to follow up, project tracker, no-response) deliberately stay per brand while the Velum side is
    still being cleaned up — see visibleContacts(). */
 function reportContacts() { return state.contacts; }
+function orderStatusRank(status) { return ORDER_STATUS_RANK[status] ?? 0; }
+function orderReached(o, status) { return orderStatusRank(o?.productionStatus) >= orderStatusRank(status); }
 function defaultOrder() {
   return {
-    id: cryptoId(), orderNumber: '', orderDate: localDateKey(new Date()), clientName: '', cityState: '',
-    fixtureModel: '', quantity: '', fixtureDimensions: '', colorTemperature: '',
-    floorToCeilingHeight: '', ceilingType: '', desiredFinalHeight: '', cableLength: '',
-    driverLocation: '', driverDistance: '', driverNotes: '',
-    photosRequired: '', ceilingPhotosRequired: '', rendersRequired: '',
-    notes: '', technicalConfirmed: '', colombiaApproval: '', productionStatus: ORDER_PRODUCTION_STATUSES[0],
-    orderedForProduction: false, orderedForProductionDate: '',
-    delivered: false, deliveredDate: '',
-    installed: false, installedDate: '',
+    id: cryptoId(), orderNumber: '', orderDate: localDateKey(new Date()), clientName: '', projectId: '', saleId: '',
+    contactPerson: '', contactPhone: '', deliveryAddressId: '', deliveryAddress: '', cityState: '',
+    fixtureModel: '', quantity: '', fixtureDimensions: '', gridSize: '7 × 7 cm', finish: '', finishColor: '',
+    colorTemperature: '', dimming: 'TRIAC (standard)', voltage: '120V',
+    floorToCeilingHeight: '', ceilingType: '', mountingType: '', desiredFinalHeight: '', cableLength: '',
+    driverLocation: '', driverDistance: '', driverNotes: '', siteNotes: '',
+    plansReceived: false, photosReceived: false, ceilingPhotosReceived: false, renderApproved: false, techSheetSigned: false,
+    notes: '',
+    technicalConfirmed: false, technicalConfirmedOn: '', colombiaApproval: '', colombiaApprovedOn: '', paymentReceivedOn: '',
+    productionStatus: ORDER_PRODUCTION_STATUSES[0],
+    orderedForProductionDate: '', expectedShipDate: '', shippedDate: '', carrier: '', trackingNumber: '', deliveredDate: '', installedDate: '',
     createdAt: new Date().toISOString(), createdByUserId: '',
   };
 }
-function orderModalFields(o) {
-  const yn = (key, label) => ({ key, label, type:'select', value: o?.[key] || '', options: [{value:'',label:'—'},{value:'Yes',label:'Yes'},{value:'No',label:'No'}] });
-  const selectFrom = (key, label, list) => ({ key, label, type:'select', value: o?.[key] || '', options: [{value:'',label:'—'}, ...list.map(v => ({value:v, label:v}))] });
+// Older orders (yes/no "required" fields, three checkbox flags, numeric colour temperature, the
+// old status names) become the current shape once, losing nothing.
+function normalizeOrder(raw) {
+  const o = { ...defaultOrder(), ...(raw && typeof raw === 'object' ? raw : {}) };
+  o.id = raw?.id || o.id;
+  if (ORDER_LEGACY_STATUS[o.productionStatus]) o.productionStatus = ORDER_LEGACY_STATUS[o.productionStatus];
+  if (!ORDER_PRODUCTION_STATUSES.includes(o.productionStatus)) o.productionStatus = ORDER_PRODUCTION_STATUSES[0];
+  if (/^\d{3,4}$/.test(String(o.colorTemperature || ''))) o.colorTemperature = `${o.colorTemperature}K`;
+  const yes = v => v === true || /^yes$/i.test(String(v || ''));
+  o.plansReceived = yes(o.plansReceived) || yes(raw?.rendersRequired);
+  o.photosReceived = yes(o.photosReceived) || yes(raw?.photosRequired);
+  o.ceilingPhotosReceived = yes(o.ceilingPhotosReceived) || yes(raw?.ceilingPhotosRequired);
+  o.renderApproved = yes(o.renderApproved); o.techSheetSigned = yes(o.techSheetSigned);
+  o.technicalConfirmed = yes(o.technicalConfirmed);
+  o.colombiaApproval = o.colombiaApproval === 'Approved' ? 'Approved' : (o.colombiaApproval === 'Pending' ? 'Pending' : '');
+  // the old flags: a ticked flag moves the status at least that far
+  if (raw?.orderedForProduction === true) { o.orderedForProductionDate = o.orderedForProductionDate || raw.orderedForProductionDate || ''; if (orderStatusRank(o.productionStatus) < orderStatusRank('In production')) o.productionStatus = 'In production'; }
+  if (raw?.delivered === true) { o.deliveredDate = o.deliveredDate || raw.deliveredDate || ''; if (orderStatusRank(o.productionStatus) < orderStatusRank('Delivered')) o.productionStatus = 'Delivered'; }
+  if (raw?.installed === true) { o.installedDate = o.installedDate || raw.installedDate || ''; if (orderStatusRank(o.productionStatus) < orderStatusRank('Installed')) o.productionStatus = 'Installed'; }
+  for (const k of ['orderedForProduction','delivered','installed','photosRequired','ceilingPhotosRequired','rendersRequired']) delete o[k];
+  for (const k of Object.keys(o)) if (typeof defaultOrder()[k] === 'string' && typeof o[k] !== 'string') o[k] = o[k] == null ? '' : String(o[k]);
+  o.createdAt = raw?.createdAt || o.createdAt;
+  o.createdByUserId = typeof raw?.createdByUserId === 'string' ? raw.createdByUserId : '';
+  return o;
+}
+// Moving the status stamps the milestone it reaches (today unless a date is already there) and,
+// when production starts, suggests the ship date two months out.
+function applyOrderStatus(o, status) {
+  if (!o || !ORDER_PRODUCTION_STATUSES.includes(status)) return false;
+  o.productionStatus = status;
+  const today = localDateKey(new Date());
+  if (orderReached(o, 'In production') && !o.orderedForProductionDate) o.orderedForProductionDate = today;
+  if (o.orderedForProductionDate && !o.expectedShipDate) o.expectedShipDate = addDaysToDateKey(o.orderedForProductionDate, ORDER_LEAD_TIME_DAYS);
+  if (orderReached(o, 'Shipped') && !o.shippedDate) o.shippedDate = today;
+  if (orderReached(o, 'Delivered') && !o.deliveredDate) o.deliveredDate = today;
+  if (orderReached(o, 'Installed') && !o.installedDate) o.installedDate = today;
+  return true;
+}
+function orderDocsSummary(o) {
+  const items = [['plansReceived','Plans'],['photosReceived','Space photos'],['ceilingPhotosReceived','Ceiling / electrical photos'],['renderApproved','Render approved'],['techSheetSigned','Technical sheet signed']];
+  return { have: items.filter(([k]) => o?.[k]).map(([, l]) => l), missing: items.filter(([k]) => !o?.[k]).map(([, l]) => l) };
+}
+function orderFinishLabel(o) { return [o?.finish, o?.finish === 'Anodized aluminum' || o?.finish === 'Other' ? o?.finishColor : ''].filter(Boolean).join(' · '); }
+function orderSale(c, o) { return (c?.sales || []).find(s => s && s.id === o?.saleId) || null; }
+function orderProject(c, o) { return findProject(c, o?.projectId) || null; }
+function orderModalFields(o, c) {
+  const cur = (list, value) => (value && !list.includes(value) ? [value, ...list] : list);
+  const selectFrom = (key, label, list, help) => ({ key, label, type:'select', value: o?.[key] || '', options: [{value:'',label:'—'}, ...cur(list, o?.[key]).map(v => ({value:v, label:v}))], help });
+  const check = (key, label, help) => ({ key, type:'checkbox', checkboxLabel: label, value: !!o?.[key], help });
+  const projects = c ? openProjects(c).concat(contactProjects(c).filter(p => projectClosed(p) && p.id === o?.projectId)) : [];
+  const sales = c ? (c.sales || []).filter(s => s && (saleIsSold(s) || saleIsOpen(s) || s.id === o?.saleId)) : [];
+  const addresses = c ? (c.addresses || []) : [];
+  const sale = orderSale(c, o);
   return [
+    { key:'_h1', type:'html', html:'<div class="order-form-section">Order</div>' },
     { key:'orderNumber', label:'Order #', type:'text', value:o?.orderNumber || '' },
-    { key:'orderDate', label:'Order Date', type:'date', value:o?.orderDate || localDateKey(new Date()) },
-    { key:'clientName', label:'Client Name', type:'text', value:o?.clientName || '' },
+    { key:'orderDate', label:'Order date', type:'date', value:o?.orderDate || localDateKey(new Date()) },
+    { key:'clientName', label:'Client name', type:'text', value:o?.clientName || c?.name || '' },
+    ...(projects.length ? [{ key:'projectId', label:'Project', type:'select', value: o?.projectId || (c ? (drawerProject(c) && !projectClosed(drawerProject(c)) ? drawerProject(c).id : (openProjects(c)[0]?.id || '')) : ''), options:[{value:'',label:'— not tied to a project'}, ...projects.map(p => ({ value:p.id, label:projectName(c, p) }))] }] : []),
+    ...(sales.length ? [{ key:'saleId', label:'Estimate / sale this order fulfils', type:'select', value:o?.saleId || '', options:[{value:'',label:'—'}, ...sales.map(s => ({ value:s.id, label:`${s.description || 'Estimate'} · ${fmtMoney(saleGrandTotal(s))} · ${saleStatusLabel(s)}` }))], help:'Payment and the production start follow the estimate: nothing goes into production before it is paid.' }] : []),
+    { key:'contactPerson', label:'Contact on site / for delivery', type:'text', value:o?.contactPerson || c?.pointOfContact || '' },
+    { key:'contactPhone', label:'Contact phone', type:'text', value:o?.contactPhone || c?.phone || '' },
+    ...(addresses.length ? [{ key:'deliveryAddressId', label:'Delivery / installation address', type:'select', value:o?.deliveryAddressId || '', options:[{value:'',label:'— type it below'}, ...addresses.map(a => ({ value:a.id, label:`${a.label ? a.label + ' · ' : ''}${addressOneLine(a)}` }))] }] : []),
+    { key:'deliveryAddress', label: addresses.length ? 'Delivery address (if not from the list)' : 'Delivery / installation address', type:'text', value:o?.deliveryAddress || '' },
     { key:'cityState', label:'City / State', type:'text', value:o?.cityState || '' },
-    { key:'fixtureModel', label:'Fixture Model / Design', type:'text', value:o?.fixtureModel || '' },
+    { key:'_h2', type:'html', html:'<div class="order-form-section">The piece</div>' },
+    { key:'fixtureModel', label:'Design / model', type:'text', value:o?.fixtureModel || '', placeholder:'e.g. Vela, custom cloud' },
     { key:'quantity', label:'Quantity', type:'number', min:0, value:o?.quantity || '' },
-    { key:'fixtureDimensions', label:'Fixture Dimensions', type:'text', value:o?.fixtureDimensions || '' },
-    { key:'colorTemperature', label:'Color Temperature (K)', type:'number', min:0, value:o?.colorTemperature || '', placeholder:'e.g. 2700' },
-    { key:'floorToCeilingHeight', label:'Floor-to-Ceiling Height', type:'text', value:o?.floorToCeilingHeight || '' },
-    selectFrom('ceilingType', 'Ceiling Type', ORDER_CEILING_TYPES),
-    { key:'desiredFinalHeight', label:'Desired Final Fixture Height', type:'text', value:o?.desiredFinalHeight || '' },
-    { key:'cableLength', label:'Required Suspension Cable Length', type:'text', value:o?.cableLength || '' },
-    selectFrom('driverLocation', 'Driver / Power Supply Location', ORDER_DRIVER_LOCATIONS),
-    { key:'driverDistance', label:'Distance to Drivers (if remote)', type:'text', value:o?.driverDistance || '' },
-    { key:'driverNotes', label:'Other Driver Location / Notes', type:'text', value:o?.driverNotes || '' },
-    yn('photosRequired', 'Photos of Space — Required?'),
-    yn('ceilingPhotosRequired', 'Ceiling / Electrical Point Photos — Required?'),
-    yn('rendersRequired', 'Renders / Plans — Required?'),
-    { key:'notes', label:'Client / Project Notes', type:'textarea', rows:3, value:o?.notes || '' },
-    yn('technicalConfirmed', 'Technical Information Confirmed?'),
-    { key:'colombiaApproval', label:'Colombia Approval', type:'select', value:o?.colombiaApproval || '', options:[{value:'',label:'—'},{value:'Approved',label:'Approved'},{value:'Pending',label:'Pending'}] },
-    { key:'productionStatus', label:'Production Status', type:'select', value:o?.productionStatus || ORDER_PRODUCTION_STATUSES[0], options: ORDER_PRODUCTION_STATUSES.map(v => ({value:v, label:v})) },
+    { key:'fixtureDimensions', label:'Dimensions (L × W × H, or diameter)', type:'text', value:o?.fixtureDimensions || '', placeholder:'e.g. 180 × 120 × 40 cm' },
+    { key:'gridSize', label:'Grid', type:'text', value:o?.gridSize || '7 × 7 cm', help:'Usually 7 × 7 cm; confirmed per project.' },
+    selectFrom('finish', 'Finish', ORDER_FINISHES),
+    { key:'finishColor', label:'Anodized colour / finish detail', type:'text', value:o?.finishColor || '', placeholder:'e.g. champagne, RAL 9005' },
+    selectFrom('colorTemperature', 'Colour temperature', ORDER_COLOR_TEMPS, 'Offered: 2300K, 2600K, 3200K.'),
+    selectFrom('dimming', 'Dimming', ORDER_DIMMING, 'TRIAC is standard; DALI at additional cost.'),
+    selectFrom('voltage', 'Voltage', ORDER_VOLTAGES),
+    { key:'_h3', type:'html', html:'<div class="order-form-section">Installation site</div>' },
+    { key:'floorToCeilingHeight', label:'Floor-to-ceiling height', type:'text', value:o?.floorToCeilingHeight || '' },
+    selectFrom('ceilingType', 'Ceiling type', ORDER_CEILING_TYPES),
+    selectFrom('mountingType', 'Mounting', ORDER_MOUNTING_TYPES),
+    { key:'desiredFinalHeight', label:'Desired final height (bottom of the piece from the floor)', type:'text', value:o?.desiredFinalHeight || '' },
+    { key:'cableLength', label:'Suspension cable length', type:'text', value:o?.cableLength || '' },
+    selectFrom('driverLocation', 'Driver / power supply location', ORDER_DRIVER_LOCATIONS),
+    { key:'driverDistance', label:'Distance to drivers (if remote)', type:'text', value:o?.driverDistance || '' },
+    { key:'driverNotes', label:'Electrical point / driver notes', type:'text', value:o?.driverNotes || '' },
+    { key:'siteNotes', label:'Site access, structure, anything the installer must know', type:'textarea', rows:2, value:o?.siteNotes || '' },
+    { key:'_h4', type:'html', html:'<div class="order-form-section">Documentation received</div>' },
+    check('plansReceived', 'Plans with measurements'),
+    check('photosReceived', 'Photos of the space'),
+    check('ceilingPhotosReceived', 'Ceiling / electrical point photos'),
+    check('renderApproved', 'Render approved by the client'),
+    check('techSheetSigned', 'Technical sheet confirmed by the client'),
+    { key:'_h5', type:'html', html:'<div class="order-form-section">Special instructions</div>' },
+    { key:'notes', label:'Special instructions for production', type:'textarea', rows:3, value:o?.notes || '' },
   ];
 }
-function orderValuesToRecord(v, existing) {
-  return {
-    ...(existing || defaultOrder()),
-    orderNumber: (v.orderNumber || '').trim(),
-    orderDate: v.orderDate || '',
-    clientName: (v.clientName || '').trim(),
-    cityState: (v.cityState || '').trim(),
-    fixtureModel: (v.fixtureModel || '').trim(),
-    quantity: v.quantity || '',
-    fixtureDimensions: (v.fixtureDimensions || '').trim(),
-    colorTemperature: v.colorTemperature || '',
-    floorToCeilingHeight: (v.floorToCeilingHeight || '').trim(),
-    ceilingType: v.ceilingType || '',
-    desiredFinalHeight: (v.desiredFinalHeight || '').trim(),
-    cableLength: (v.cableLength || '').trim(),
-    driverLocation: v.driverLocation || '',
-    driverDistance: (v.driverDistance || '').trim(),
-    driverNotes: (v.driverNotes || '').trim(),
-    photosRequired: v.photosRequired || '',
-    ceilingPhotosRequired: v.ceilingPhotosRequired || '',
-    rendersRequired: v.rendersRequired || '',
-    notes: (v.notes || '').trim(),
-    technicalConfirmed: v.technicalConfirmed || '',
-    colombiaApproval: v.colombiaApproval || '',
-    productionStatus: v.productionStatus || ORDER_PRODUCTION_STATUSES[0],
-  };
+function orderValuesToRecord(v, existing, c) {
+  const base = existing ? { ...existing } : defaultOrder();
+  const text = k => (v[k] == null ? '' : String(v[k])).trim();
+  const out = { ...base };
+  for (const k of ['orderNumber','orderDate','clientName','projectId','saleId','contactPerson','contactPhone','deliveryAddressId','deliveryAddress','cityState','fixtureModel','quantity','fixtureDimensions','gridSize','finish','finishColor','colorTemperature','dimming','voltage','floorToCeilingHeight','ceilingType','mountingType','desiredFinalHeight','cableLength','driverLocation','driverDistance','driverNotes','siteNotes','notes','technicalConfirmedOn','colombiaApproval','colombiaApprovedOn','paymentReceivedOn','orderedForProductionDate','expectedShipDate','shippedDate','carrier','trackingNumber','deliveredDate','installedDate']) {
+    if (k in v) out[k] = text(k);
+  }
+  for (const k of ['plansReceived','photosReceived','ceilingPhotosReceived','renderApproved','techSheetSigned','technicalConfirmed']) if (k in v) out[k] = v[k] === true;
+  if (out.deliveryAddressId && c) { const a = (c.addresses || []).find(x => x.id === out.deliveryAddressId); if (a) { out.deliveryAddress = addressOneLine(a); if (!out.cityState) out.cityState = [a.city, a.state].filter(Boolean).join(', '); } }
+  if (out.technicalConfirmed && !out.technicalConfirmedOn) out.technicalConfirmedOn = localDateKey(new Date());
+  if (out.colombiaApproval === 'Approved' && !out.colombiaApprovedOn) out.colombiaApprovedOn = localDateKey(new Date());
+  applyOrderStatus(out, v.productionStatus || out.productionStatus || ORDER_PRODUCTION_STATUSES[0]);
+  return out;
 }
 function projectStage(c) {
   return normalizeStageId(c?.projectStage);
@@ -2162,12 +2259,22 @@ function applyProjectStage(c, p, stage, opts = {}) {
     if (!isClosedStage(p.stage)) p.closedFromStage = p.stage;
     p.closedAt = opts.closedOn ? new Date(`${opts.closedOn}T12:00:00`).toISOString() : (p.closedAt && isClosedStage(p.stage) ? p.closedAt : now);
     if (typeof opts.note === 'string') p.outcomeNote = opts.note;
+    // A closed project has nothing left to do: its next step goes, so it never nags in Follow-ups.
+    p.nextStep = ''; p.nextActionDue = '';
   } else {
     p.closedAt = ''; p.closedFromStage = '';
   }
   p.stage = stage; p.updatedAt = now;
   if (c) syncProjectMirror(c);
   return true;
+}
+// Closed = locked, like a sold or declined estimate: nothing on the project can change (name,
+// stage, next step, labels, note) until it is reopened. Estimates and renders cannot be tied to it.
+function projectLocked(p) { return projectClosed(p); }
+function openProjects(c) { return contactProjects(c).filter(p => !projectClosed(p)); }
+function closedProjectSummary(c, p) {
+  if (!projectClosed(p)) return '';
+  return `${p.stage === 'Won' ? 'Won' : 'Lost'}${p.closedAt ? ` · ${fmtDate(p.closedAt)}` : ''}${p.outcomeNote ? ` · ${p.outcomeNote}` : ''}`;
 }
 function reopenStageFor(p) {
   return p && p.closedFromStage && PROJECT_STAGES.some(st => st.id === p.closedFromStage) && !isClosedStage(p.closedFromStage) ? p.closedFromStage : 'Planning';
@@ -2961,6 +3068,7 @@ let ui = {
   categoryFilter: 'all',
   regionFilter: 'all',
   selectedContactIds: new Set(),
+  lastTrashEntryIds: [],
   mobileNavOpen: false,
   cloudLoaded: false,      // first successful cloud fetch this session — pushes wait for it
   unsynced: false,         // local edits not yet confirmed by the cloud
@@ -3021,6 +3129,7 @@ function loadState() {
     return mergeWithDefaults(parsed);
   } catch(e) { return defaultState(); }
 }
+const TRASH_KEEP_DAYS = 30;
 function mergeWithDefaults(incoming) {
   const def = defaultState();
   const merged = { ...def, ...incoming };
@@ -3238,19 +3347,7 @@ function mergeWithDefaults(incoming) {
         if (out.payments.length) recomputeSaleFromPayments(out);
         return out;
       }) : [];
-      c.orders = Array.isArray(c.orders) ? c.orders.map(order => ({
-        ...defaultOrder(),
-        ...order,
-        id: order?.id || cryptoId(),
-        orderedForProduction: order?.orderedForProduction === true,
-        orderedForProductionDate: order?.orderedForProductionDate || '',
-        delivered: order?.delivered === true,
-        deliveredDate: order?.deliveredDate || '',
-        installed: order?.installed === true,
-        installedDate: order?.installedDate || '',
-        createdAt: order?.createdAt || new Date().toISOString(),
-        createdByUserId: typeof order?.createdByUserId === 'string' ? order.createdByUserId : '',
-      })) : [];
+      c.orders = Array.isArray(c.orders) ? c.orders.filter(order => order && typeof order === 'object').map(normalizeOrder) : [];
       if (!Array.isArray(c.statusHistory) || c.statusHistory.length === 0) {
         // Anchor the initial status at the earliest known activity (first contact or createdAt or epoch fallback)
         const anchor = firstActivityIso(c) || c.createdAt || '2020-01-01T00:00:00Z';
@@ -3377,6 +3474,20 @@ function mergeWithDefaults(incoming) {
   // browser whose stored reference point predates the record, where plain absence can't be told
   // apart from "never heard of it". Kept 30 days (long enough for every device to sync past the
   // deletion), then dropped. Applied last so it also covers whatever the merge just combined.
+  // Trash: deleted records wait here for a restore, then leave for good after TRASH_KEEP_DAYS.
+  // (Their ids stay tombstoned, so nothing comes back by accident.)
+  const trashCutoff = new Date(Date.now() - TRASH_KEEP_DAYS * 86400000).toISOString();
+  const expiredTrash = [];
+  merged.trash = (Array.isArray(merged.trash) ? merged.trash : []).filter(entry => {
+    if (!entry || typeof entry !== 'object' || !entry.id || !entry.kind || !entry.itemId || !entry.item || typeof entry.item !== 'object') return false;
+    if (typeof entry.deletedAt === 'string' && entry.deletedAt < trashCutoff) { expiredTrash.push(entry.id); return false; }
+    return true;
+  });
+  if (expiredTrash.length) {
+    const now = new Date().toISOString();
+    merged.tombstones = Array.isArray(merged.tombstones) ? merged.tombstones : [];
+    for (const id of expiredTrash) merged.tombstones.push({ id, t: now });
+  }
   const tombstoneCutoff = new Date(Date.now() - 30 * 86400000).toISOString();
   const tombstoneMap = new Map();
   for (const item of (Array.isArray(merged.tombstones) ? merged.tombstones : [])) {
@@ -3792,6 +3903,7 @@ async function cloudLoadFromBackend() {
     ui.leadsFilter = loadLeadsFilter(); invalidateDerivedCaches();
     ui.cloudLoaded = true; ui.cloudLoadRetries = 0; ui.cloudRevision = String(cloud.engine.lastSeq);
     ui.lastSyncStatus = 'ok'; cloud.ready = true;
+    if (pageIsStale()) handleStalePage(); else if (noteOwnBuild()) scheduleSync();
     renderAll();
     const rows = await cloud.engine.pull();
     if (rows.length) { cloud.engine.applyToState(state, rows); reconcileInPlace(state, mergeWithDefaults(state)); afterStateMerged(); ui.cloudRevision = String(cloud.engine.lastSeq); renderAll(); }
@@ -3852,6 +3964,7 @@ async function cloudPullLive() {
 async function cloudSyncToBackend() {
   syncTimer = null;
   if (!cloud.engine || !ui.cloudLoaded) { ui.lastSyncStatus = 'err'; renderSyncBadge(); scheduleSyncRetry(); return; }
+  if (pageIsStale()) { ui.lastSyncStatus = 'stale'; ui.unsynced = true; renderSyncBadge(); handleStalePage(); return; }
   try {
     ui.syncing = true; renderSyncBadge();
     // Automations keep the order they are listed in (same order as the web app); the position
@@ -4231,6 +4344,13 @@ async function desktopCheckPageUpdate() {
 function renderUpdateBanner() {
   const host = document.getElementById('update-banner');
   if (!host) return;
+  if (ui.stalePage && pageIsStale()) {
+    const d = desktopPageUpdates();
+    host.innerHTML = `<div class="update-card" data-testid="stale-page-banner"><div><strong>This copy of the CRM is behind the team (${esc(CRM_BUILD_BADGE)} · team on ${esc(ui.stalePage)})</strong><small>Saving is paused so an older copy cannot undo newer changes. ${d ? 'Reload to pick up the current build.' : 'Reload the page to pick up the current build.'}</small></div>
+      <div class="flex gap-2"><button type="button" class="btn btn-ember" data-action="reload-stale-page">Reload now</button></div></div>`;
+    host.querySelectorAll('[data-action="reload-stale-page"]').forEach(el => el.addEventListener('click', () => { if (d) d.checkPageUpdate().then(() => d.applyPageUpdate(), () => d.applyPageUpdate()); else location.reload(); }));
+    return;
+  }
   if (cloud.pageUpdate && cloud.pageUpdate.build) {
     const u = cloud.pageUpdate;
     host.innerHTML = `<div class="update-card" data-testid="page-update-banner"><div><strong>Build ${esc(u.build)} is ready</strong><small>${esc(u.notes || 'Reload to use it now; it also loads on its own next time the app opens.')}</small></div>
@@ -4386,6 +4506,144 @@ function recordDeletion(...ids) {
     state.tombstones.push({ id, t: now });
   }
 }
+// The opposite: these ids are wanted again (a restore from the trash). Removes both shapes of
+// tombstone — the local {id, t} and the cloud's {id, deletedAt}.
+function forgetDeletion(...ids) {
+  const wanted = new Set(ids.filter(Boolean));
+  if (!wanted.size || !Array.isArray(state.tombstones)) return;
+  state.tombstones = state.tombstones.filter(item => !(item && wanted.has(item.id)));
+}
+
+/* ----------------- trash ----------------- */
+// Nothing is deleted outright: a lead, meeting, call, estimate, render, order, contact person,
+// address, project, file link, reminder or automation goes to the trash, where it can be restored
+// for TRASH_KEEP_DAYS. Its id is tombstoned at once (so every device drops it), and a restore
+// forgets the tombstone and puts the record back where it was. A trashed lead's estimates travel
+// inside the entry only without the cloud; with it they stay as soft-deleted rows that only the
+// people allowed to see them hold, and come back with the lead.
+const TRASH_KIND_LABELS = { contact: 'Lead', meetings: 'Meeting', calls: 'Log entry', sales: 'Estimate / sale', renders: 'Render', renderRequests: 'Render request', orders: 'Production order', subcontacts: 'Contact person', addresses: 'Address', projects: 'Project', files: 'File link', calendarEvents: 'Reminder', tasks: 'Automation' };
+const CONTACT_TRASH_FIELDS = ['meetings', 'calls', 'sales', 'renders', 'renderRequests', 'orders', 'subcontacts', 'addresses', 'projects', 'files'];
+function trashClone(v) { return JSON.parse(JSON.stringify(v)); }
+function pushTrashEntry(fields) {
+  state.trash = Array.isArray(state.trash) ? state.trash : [];
+  const entry = { id: cryptoId(), deletedAt: new Date().toISOString(), byUserId: ui.currentUser?.id || '', byName: ui.currentUser?.name || '', ...fields };
+  entry.item = trashClone(entry.item);
+  state.trash.push(entry);
+  ui.lastTrashEntryIds = [entry.id];
+  return entry.id;
+}
+function trashEntries() { return (Array.isArray(state.trash) ? state.trash : []).slice().sort((a, b) => String(b.deletedAt || '').localeCompare(String(a.deletedAt || ''))); }
+function trashEntry(id) { return (Array.isArray(state.trash) ? state.trash : []).find(entry => entry && entry.id === id) || null; }
+function trashEntriesForBrand(brand) { const b = brand || activeBrand(); return trashEntries().filter(entry => !entry.brand || entry.brand === b); }
+function trashDaysLeft(entry) { const t = new Date(entry?.deletedAt || 0).getTime(); return Math.max(0, Math.ceil((t + TRASH_KEEP_DAYS * 86400000 - Date.now()) / 86400000)); }
+// A lead goes to the trash with everything on it; its estimates are tombstoned explicitly so the
+// cloud removes them with it (and brings them back on a restore).
+function trashContact(c) {
+  if (!c || !c.id) return '';
+  const saleIds = (Array.isArray(c.sales) ? c.sales : []).map(s => s && s.id).filter(Boolean);
+  const { sales, ...rest } = c;
+  const item = cloudMode() ? rest : c;
+  recordDeletion(c.id, ...saleIds);
+  state.contacts = (state.contacts || []).filter(x => x.id !== c.id);
+  if (ui.drawerContactId === c.id) ui.drawerContactId = null;
+  if (ui.selectedContactIds) ui.selectedContactIds.delete(c.id);
+  invalidateDerivedCaches();
+  return pushTrashEntry({ kind: 'contact', itemId: c.id, contactId: c.id, contactName: c.name || c.company || '', brand: c.brand === 'velum' ? 'velum' : 'lumexa', item, saleIds });
+}
+function trashContacts(list) { return list.map(c => trashContact(c)).filter(Boolean); }
+// One record from a lead's list (meetings, calls, sales, …) goes to the trash.
+function trashSubItem(c, field, id) {
+  if (!c || !CONTACT_TRASH_FIELDS.includes(field)) return '';
+  const list = Array.isArray(c[field]) ? c[field] : [];
+  const item = list.find(x => x && x.id === id);
+  if (!item) return '';
+  recordDeletion(id);
+  c[field] = list.filter(x => x.id !== id);
+  if (field === 'projects') syncProjectMirror(c);
+  if (field === 'sales') tidyOptionGroups(c);
+  if (field === 'calls') invalidateNoResponseResult();
+  invalidateDerivedCaches();
+  return pushTrashEntry({ kind: field, itemId: id, contactId: c.id, contactName: c.name || c.company || '', brand: c.brand === 'velum' ? 'velum' : 'lumexa', item });
+}
+// A reminder or automation (workspace-level lists).
+function trashTopLevelItem(field, id) {
+  if (!['calendarEvents', 'tasks'].includes(field)) return '';
+  const list = Array.isArray(state[field]) ? state[field] : [];
+  const item = list.find(x => x && x.id === id);
+  if (!item) return '';
+  recordDeletion(id);
+  state[field] = list.filter(x => x.id !== id);
+  return pushTrashEntry({ kind: field, itemId: id, contactId: '', contactName: '', brand: '', item });
+}
+// Puts the record back where it was. A record from a lead that is itself in the trash brings the
+// lead back first. Returns { ok, reason }.
+function restoreTrashEntry(entryId) {
+  const entry = trashEntry(entryId);
+  if (!entry) return { ok: false, reason: 'gone' };
+  if (entry.kind === 'contact') {
+    forgetDeletion(entry.itemId, ...(entry.saleIds || []));
+    if (!getContact(entry.itemId)) {
+      const c = trashClone(entry.item);
+      c.id = entry.itemId;
+      if (!Array.isArray(c.sales)) c.sales = [];
+      if (cloudMode() && cloud.engine && typeof cloud.engine.deletedSalesFor === 'function') {
+        for (const s of cloud.engine.deletedSalesFor(c.id)) if (!c.sales.some(x => x && x.id === s.id)) c.sales.push(s);
+      }
+      state.contacts = Array.isArray(state.contacts) ? state.contacts : [];
+      state.contacts.unshift(c);
+    }
+  } else if (entry.kind === 'calendarEvents' || entry.kind === 'tasks') {
+    forgetDeletion(entry.itemId);
+    state[entry.kind] = Array.isArray(state[entry.kind]) ? state[entry.kind] : [];
+    if (!state[entry.kind].some(x => x && x.id === entry.itemId)) state[entry.kind].push(trashClone(entry.item));
+  } else {
+    let c = getContact(entry.contactId);
+    if (!c) {
+      const leadEntry = trashEntries().find(e => e.kind === 'contact' && e.itemId === entry.contactId);
+      if (leadEntry) { const r = restoreTrashEntry(leadEntry.id); if (!r.ok) return r; c = getContact(entry.contactId); }
+    }
+    if (!c) return { ok: false, reason: 'lead-missing' };
+    forgetDeletion(entry.itemId);
+    c[entry.kind] = Array.isArray(c[entry.kind]) ? c[entry.kind] : [];
+    if (!c[entry.kind].some(x => x && x.id === entry.itemId)) c[entry.kind].push(trashClone(entry.item));
+    if (entry.kind === 'projects') syncProjectMirror(c);
+    if (entry.kind === 'sales') tidyOptionGroups(c);
+    if (entry.kind === 'calls') invalidateNoResponseResult();
+  }
+  state.trash = (state.trash || []).filter(e => e.id !== entryId);
+  recordDeletion(entryId);
+  invalidateDerivedCaches();
+  return { ok: true, entry };
+}
+// Removes the entry itself; the record stays deleted for good.
+function purgeTrashEntry(entryId) {
+  if (!trashEntry(entryId)) return false;
+  state.trash = (state.trash || []).filter(e => e.id !== entryId);
+  recordDeletion(entryId);
+  return true;
+}
+function emptyTrash(brand) {
+  const ids = trashEntriesForBrand(brand).map(e => e.id);
+  for (const id of ids) purgeTrashEntry(id);
+  return ids.length;
+}
+function trashItemTitle(entry) {
+  const it = entry?.item || {};
+  switch (entry?.kind) {
+    case 'contact': return it.name || it.company || it.email || it.phone || 'Unnamed lead';
+    case 'meetings': return [it.scheduledOn ? fmtDateTime(it.scheduledOn) : '', it.type || it.kind || ''].filter(Boolean).join(' · ') || 'Meeting';
+    case 'calls': return [it.type || it.channel || 'Call', it.at || it.createdAt || it.date ? fmtDateTime(it.at || it.createdAt || it.date) : ''].filter(Boolean).join(' · ');
+    case 'sales': return [typeof it.amount === 'number' || it.amount ? fmtMoney(Number(it.amount || 0)) : '', it.date ? fmtDate(it.date) : '', it.status || ''].filter(Boolean).join(' · ') || 'Estimate';
+    case 'subcontacts': return [it.name, it.role].filter(Boolean).join(' · ') || 'Contact person';
+    case 'addresses': return [it.label, addressOneLine(it)].filter(Boolean).join(' · ') || 'Address';
+    case 'projects': return it.name || 'Project';
+    case 'files': return it.label || it.url || 'File link';
+    case 'calendarEvents': return [it.title, it.date || it.scheduledOn ? fmtDateTime(it.date || it.scheduledOn) : ''].filter(Boolean).join(' · ') || 'Reminder';
+    case 'tasks': return it.name || 'Automation';
+    default: return it.name || it.title || it.label || it.description || TRASH_KIND_LABELS[entry?.kind] || 'Item';
+  }
+}
+function trashKindLabel(entry) { return entry?.kind === 'contact' && isProjectLead(entry.item) ? 'Project lead' : (TRASH_KIND_LABELS[entry?.kind] || 'Item'); }
 
 /* ----------------- three-way merge (base / mine / theirs) -----------------
    Whenever a save is rejected because a teammate (or an automatic Sheets/Meta
@@ -5096,8 +5354,40 @@ let _allSalesCache = null;
 // merge (reconcileInPlace) refills that same array in place — without this, a teammate's new or
 // removed contacts stayed invisible until something else happened to reassign the array.
 function invalidateDerivedCaches() { _visibleContactsCache = null; _allMeetingsCache = null; _allSalesCache = null; }
+// Every copy of the CRM records the newest page build the workspace has seen. A copy that is
+// behind it (a desktop app left open for weeks, a browser tab from last month) must not save:
+// an older page does not know newer fields and stages, and its "normalised" copy of a record
+// would silently undo them for everyone — a Won project read as Planning, a trashed lead revived.
+// Such a copy stops syncing, says so, and reloads itself into the current build.
+function buildSortKey(badge) {
+  const m = /(\d{4})-(\d{2})-(\d{2})\.(\d+)/.exec(String(badge || ''));
+  return m ? `${m[1]}-${m[2]}-${m[3]}.${String(m[4]).padStart(4, '0')}` : '';
+}
+function compareBuilds(a, b) { const ka = buildSortKey(a), kb = buildSortKey(b); return ka === kb ? 0 : (ka > kb ? 1 : -1); }
+function latestPageBuild() { return String(state?.workspaceSettings?.latestPageBuild || ''); }
+function pageIsStale() { return cloudMode() && !!buildSortKey(latestPageBuild()) && compareBuilds(latestPageBuild(), CRM_BUILD_BADGE) > 0; }
+function noteOwnBuild() {
+  if (!cloudMode() || !state || !state.workspaceSettings || pageIsStale()) return false;
+  if (compareBuilds(CRM_BUILD_BADGE, latestPageBuild()) <= 0) return false;
+  state.workspaceSettings.latestPageBuild = CRM_BUILD_BADGE;
+  return true;
+}
+function handleStalePage() {
+  if (!pageIsStale() || ui.stalePageHandled === latestPageBuild()) return;
+  ui.stalePageHandled = latestPageBuild();
+  ui.stalePage = latestPageBuild();
+  renderUpdateBanner();
+  const key = `lumexa_stale_reload_${latestPageBuild()}`;
+  let tried = false; try { tried = !!sessionStorage.getItem(key); } catch (e) {}
+  if (tried) return; // reloaded once already and still behind: leave the banner, do not loop
+  try { sessionStorage.setItem(key, '1'); } catch (e) {}
+  const d = desktopPageUpdates();
+  const go = () => { if (d) d.applyPageUpdate(); else location.reload(); };
+  if (d) d.checkPageUpdate().then(go, go); else setTimeout(go, 1500);
+}
 function afterStateMerged() {
   invalidateDerivedCaches();
+  if (pageIsStale()) handleStalePage(); else if (noteOwnBuild()) scheduleSync();
   if (ui.drawerContactId && !getContact(ui.drawerContactId)) {
     ui.drawerContactId = null;
     renderContactDrawer();
@@ -5416,6 +5706,7 @@ function navItems() {
     ['reports','Reports','report', moduleEnabled('reports')],
     ['tasks','Automations','bolt', moduleEnabled('tasks')],
     ['team','Team & Activity','shield', canViewAudit()],
+    ['trash','Trash','trash', true, trashEntriesForBrand().length || ''],
   ];
 }
 function navGroups() { return [{ id:'main', label:'Menu', items: navItems() }]; }
@@ -5553,12 +5844,13 @@ function renderSyncBadge() {
   const el = document.getElementById('sync-badge');
   if (!el) return;
   const dot = ui.syncing ? '●' : (ui.lastSyncStatus ? '●' : '○');
-  const color = ui.syncing ? '#facc15' : (ui.lastSyncStatus === 'ok' ? '#86efac' : (ui.lastSyncStatus === 'local' ? '#facc15' : (['err','conflict'].includes(ui.lastSyncStatus) ? '#fca5a5' : '#9ca3af')));
+  const color = ui.syncing ? '#facc15' : (ui.lastSyncStatus === 'ok' ? '#86efac' : (ui.lastSyncStatus === 'local' ? '#facc15' : (['err','conflict','stale'].includes(ui.lastSyncStatus) ? '#fca5a5' : '#9ca3af')));
   const label = ui.syncing ? 'syncing…'
     : (ui.lastSyncStatus === 'ok' ? (cloudMode() ? `${cloud.liveStatus === 'SUBSCRIBED' ? 'live' : 'checking every 20s'} · synced ${state.lastSync ? new Date(state.lastSync).toLocaleTimeString() : ''}` : `cloud synced ${state.lastSync ? new Date(state.lastSync).toLocaleTimeString() : ''}`)
     : (ui.lastSyncStatus === 'local' ? 'saved locally · cloud not connected'
     : (ui.lastSyncStatus === 'conflict' ? 'newer team changes — pull from cloud'
-    : (ui.lastSyncStatus === 'err' ? 'offline (browser autosave only)' : 'browser autosave only'))));
+    : (ui.lastSyncStatus === 'stale' ? `this copy is behind — reload to keep saving`
+    : (ui.lastSyncStatus === 'err' ? 'offline (browser autosave only)' : 'browser autosave only')))));
   el.innerHTML = `<span style="color:${color}">${dot}</span> <span>${esc(label)}</span>`;
 }
 
@@ -5599,6 +5891,7 @@ function pageHeadline() {
     case 'tasks':     return 'Tasks & automations.';
     case 'reports':   return 'Daily, weekly & monthly reports · Lumexa and Velum Design together.';
     case 'team':      return 'Team access & edit history.';
+    case 'trash':     return `Deleted items wait here ${TRASH_KEEP_DAYS} days, then disappear for good.`;
     case 'settings':  return 'Make the CRM feel like yours.';
   }
   return '';
@@ -5624,6 +5917,7 @@ function renderPage() {
       case 'reports':   root.innerHTML = renderReports(); break;
       case 'team':      root.innerHTML = renderTeamActivity(); break;
       case 'settings':  root.innerHTML = renderWorkspaceSettings(); break;
+      case 'trash':     root.innerHTML = renderTrash(); break;
     }
   } catch (e) {
     // One bad record (e.g. a meeting with both dates cleared) used to throw here and leave the
@@ -5669,26 +5963,26 @@ function renderProjectsCard(c) {
               <div class="proj-card ${selected && selected.id === p.id ? 'selected' : ''}" data-testid="project-row-${esc(p.id)}" data-pick-project-card="${esc(p.id)}">
                 <div class="proj-card-head">
                   <span class="stage-dot" style="background:${esc(st ? st.dot : '#999')}"></span>
-                  <input class="input proj-name" data-project-field="name" data-project-id="${esc(p.id)}" value="${esc(p.name)}" placeholder="Project ${i + 1} name — e.g. Lobby chandelier" aria-label="Project name" data-testid="project-name-${esc(p.id)}"/>
-                  <select class="select" data-project-field="stage" data-project-id="${esc(p.id)}" aria-label="Project stage" ${i === 0 ? 'data-testid="contact-project-stage"' : ''}>
+                  <input class="input proj-name" data-project-field="name" data-project-id="${esc(p.id)}" value="${esc(p.name)}" placeholder="Project ${i + 1} name — e.g. Lobby chandelier" aria-label="Project name" data-testid="project-name-${esc(p.id)}" ${projectLocked(p) ? 'disabled' : ''}/>
+                  ${projectLocked(p) ? `<span class="chip ${p.stage === 'Won' ? 'chip-won' : 'chip-lost'}" data-testid="project-closed-chip-${esc(p.id)}" title="Closed — reopen to change anything">${esc(p.stage)} · closed</span>` : `<select class="select" data-project-field="stage" data-project-id="${esc(p.id)}" aria-label="Project stage" ${i === 0 ? 'data-testid="contact-project-stage"' : ''}>
                     ${PROJECT_STAGES.map(stage => `<option value="${esc(stage.id)}" ${p.stage===stage.id?'selected':''}>${esc(stage.id)}</option>`).join('')}
-                  </select>
-                  <select class="select" data-project-field="brand" data-project-id="${esc(p.id)}" aria-label="Project brand" title="Which pipeline this project shows on" data-testid="project-brand-${esc(p.id)}">
+                  </select>`}
+                  <select class="select" data-project-field="brand" data-project-id="${esc(p.id)}" aria-label="Project brand" title="Which pipeline this project shows on" data-testid="project-brand-${esc(p.id)}" ${projectLocked(p) ? 'disabled' : ''}>
                     <option value="" ${!p.brand ? 'selected' : ''}>${esc(brandName(c))} (same as lead)</option>
                     ${Object.values(BRANDS).map(b => `<option value="${esc(b.key)}" ${p.brand === b.key ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}
                   </select>
                   <button type="button" class="btn btn-ghost" data-action="remove-project" data-project-id="${esc(p.id)}" title="Remove this project" aria-label="Remove project">${svgIcon('trash')}</button>
                 </div>
-                ${projectClosed(p) ? `<div class="text-xs text-ash mt-2 flex items-center gap-2 flex-wrap" data-testid="project-archived-${esc(p.id)}"><span class="chip ${p.stage === 'Won' ? 'chip-won' : 'chip-lost'}">${esc(p.stage)}</span><span>Archived${p.closedAt ? ` ${esc(fmtDate(p.closedAt))}` : ''}${p.outcomeNote ? ` · ${esc(p.outcomeNote)}` : ''}</span><button type="button" class="underline hover:text-ink" data-action="reopen-project" data-project-id="${esc(p.id)}">Reopen</button></div>` : ''}
+                ${projectClosed(p) ? `<div class="proj-closed mt-2 flex items-center justify-between gap-3 flex-wrap" data-testid="project-archived-${esc(p.id)}"><div class="text-xs text-ash"><strong class="text-ink">Closed · ${esc(closedProjectSummary(c, p))}</strong><br/>Archived with its estimates and renders. Nothing here changes until you reopen it.</div><button type="button" class="btn btn-ghost" data-action="reopen-project" data-project-id="${esc(p.id)}" data-testid="btn-reopen-card-${esc(p.id)}">${svgIcon('refresh')} Reopen</button></div>` : `
                 <div class="proj-card-next ${due && /overdue/i.test(due.label || '') ? 'late' : ''}">
                   <span class="label" style="margin:0">Next step</span>
                   <input class="input" data-project-field="nextStep" data-project-id="${esc(p.id)}" value="${esc(p.nextStep || '')}" placeholder="What should happen next on this project?"/>
                   <input type="datetime-local" class="input" data-project-field="nextActionDue" data-project-id="${esc(p.id)}" value="${esc(nextActionDueInputValue(p.nextActionDue))}" aria-label="Due"/>
-                </div>
+                </div>`}
                 <div class="project-label-picker">
-                  ${PROJECT_LABELS.map(label => `<button type="button" class="${p.labels.includes(label)?'active':''}" data-project-label="${esc(label)}" data-project-id="${esc(p.id)}">${esc(label)}</button>`).join('')}
+                  ${PROJECT_LABELS.map(label => `<button type="button" class="${p.labels.includes(label)?'active':''}" data-project-label="${esc(label)}" data-project-id="${esc(p.id)}" ${projectLocked(p) ? 'disabled' : ''}>${esc(label)}</button>`).join('')}
                 </div>
-                <textarea class="input mt-2" rows="2" data-project-field="notes" data-project-id="${esc(p.id)}" aria-label="Project note" placeholder="${p.stage === 'Delivering' ? 'Delivery date, installation details, who is on site…' : (projectClosed(p) ? 'How it went, anything to remember…' : 'Project note — scope, what is blocking, what is next')}">${esc(p.notes)}</textarea>
+                <textarea class="input mt-2" rows="2" data-project-field="notes" data-project-id="${esc(p.id)}" aria-label="Project note" ${projectLocked(p) ? 'disabled' : ''} placeholder="${p.stage === 'Delivering' ? 'Delivery date, installation details, who is on site…' : (projectClosed(p) ? 'How it went, anything to remember…' : 'Project note — scope, what is blocking, what is next')}">${esc(p.notes)}</textarea>
               </div>`; }).join('')}
             </div>`;
 }
@@ -5875,11 +6169,11 @@ function renderLumexaOrders() {
   if (ui.printOrderId) return renderOrderPrintView();
   const needle = String(ui.search || '').trim().toLowerCase();
   const orders = allOrders()
-    .filter(o => !needle || [o.orderNumber,o.contactName,o.fixtureModel,o.cityState].join(' ').toLowerCase().includes(needle))
+    .filter(o => !needle || [o.orderNumber,o.contactName,o.fixtureModel,o.cityState,o.finish,o.productionStatus,o.trackingNumber].join(' ').toLowerCase().includes(needle))
     .sort((a,b) => (b.orderDate||'').localeCompare(a.orderDate||''));
   return `
     <div class="flex items-start justify-between gap-5 mb-5">
-      <div><h2 class="serif text-3xl">Lumexa Orders</h2><p class="text-sm text-ash mt-1">Every production order logged across all projects, in one tracker. Fully editable from each project's contact card.</p></div>
+      <div><h2 class="serif text-3xl">Lumexa Orders</h2><p class="text-sm text-ash mt-1">Every production order across all projects: the technical sheet, the documentation received and where the piece stands. Edit from the lead's card.</p></div>
       <div class="flex items-center gap-2">
         <span class="chip chip-project">${orders.length} order${orders.length===1?'':'s'}</span>
         <button class="btn btn-ghost" data-action="export-orders-xlsx" data-testid="btn-export-orders-xlsx">${svgIcon('sheet')} Export .xlsx</button>
@@ -5893,12 +6187,13 @@ function renderLumexaOrders() {
             <th class="px-4 py-3 font-semibold">Order #</th>
             <th class="px-4 py-3 font-semibold">Date</th>
             <th class="px-4 py-3 font-semibold">Client</th>
-            <th class="px-4 py-3 font-semibold">Fixture</th>
-            <th class="px-4 py-3 font-semibold">Qty</th>
+            <th class="px-4 py-3 font-semibold">Piece</th>
+            <th class="px-4 py-3 font-semibold">Spec</th>
+            <th class="px-4 py-3 font-semibold">Docs</th>
             <th class="px-4 py-3 font-semibold">Status</th>
-            <th class="px-4 py-3 font-semibold">Ordered</th>
+            <th class="px-4 py-3 font-semibold">Production</th>
+            <th class="px-4 py-3 font-semibold">Ships</th>
             <th class="px-4 py-3 font-semibold">Delivered</th>
-            <th class="px-4 py-3 font-semibold">Installed</th>
             <th class="px-4 py-3 font-semibold"></th>
           </tr>
         </thead>
@@ -5908,12 +6203,13 @@ function renderLumexaOrders() {
               <td class="px-4 py-3 font-semibold">${esc(o.orderNumber || '—')}</td>
               <td class="px-4 py-3 mono">${fmtUtcDate(o.orderDate)}</td>
               <td class="px-4 py-3"><button class="btn btn-ghost" data-action="open-contact" data-id="${esc(o.contactId)}">${esc(o.contactName)}</button></td>
-              <td class="px-4 py-3">${esc(o.fixtureModel || '—')}</td>
-              <td class="px-4 py-3 mono">${esc(o.quantity || '—')}</td>
+              <td class="px-4 py-3">${esc(o.fixtureModel || '—')}${o.quantity ? ` × ${esc(o.quantity)}` : ''}</td>
+              <td class="px-4 py-3 text-xs">${esc([orderFinishLabel(o), o.colorTemperature, o.fixtureDimensions].filter(Boolean).join(' · ') || '—')}</td>
+              <td class="px-4 py-3 text-xs">${(() => { const d = orderDocsSummary(o); return d.missing.length ? `<span title="${esc('Missing: ' + d.missing.join(', '))}" style="color:var(--crm-ember)">${d.have.length}/${d.have.length + d.missing.length}</span>` : '<span class="text-ash">all in</span>'; })()}</td>
               <td class="px-4 py-3">${orderStatusChip(o.productionStatus)}</td>
-              <td class="px-4 py-3 text-center">${o.orderedForProduction ? '✓' : '—'}</td>
-              <td class="px-4 py-3 text-center">${o.delivered ? '✓' : '—'}</td>
-              <td class="px-4 py-3 text-center">${o.installed ? '✓' : '—'}</td>
+              <td class="px-4 py-3 mono">${o.orderedForProductionDate ? fmtUtcDate(o.orderedForProductionDate) : '—'}</td>
+              <td class="px-4 py-3 mono">${o.shippedDate ? fmtUtcDate(o.shippedDate) : (o.expectedShipDate ? `<span class="text-ash" title="expected">~${fmtUtcDate(o.expectedShipDate)}</span>` : '—')}</td>
+              <td class="px-4 py-3 mono">${o.deliveredDate ? fmtUtcDate(o.deliveredDate) : '—'}${o.installedDate ? `<div class="text-xs text-ash">inst. ${fmtUtcDate(o.installedDate)}</div>` : ''}</td>
               <td class="px-4 py-3 text-right"><button class="btn btn-ghost" data-action="tracker-view-print-order" data-order-id="${esc(o.id)}" data-contact-id="${esc(o.contactId)}" title="View & export PDF">${svgIcon('print')}</button></td>
             </tr>`).join('')}
         </tbody>
@@ -5928,6 +6224,8 @@ function renderOrderPrintView() {
     return `<div class="card p-8 text-center text-sm text-ash">Order not found.<div class="mt-3"><button class="btn btn-ghost" data-action="orders-back">Back to Lumexa Orders</button></div></div>`;
   }
   const field = (label, value) => `<div class="order-print-field"><div class="order-print-label">${esc(label)}</div><div class="order-print-value">${esc(value || '—')}</div></div>`;
+  const project = orderProject(contact, order);
+  const sale = orderSale(contact, order);
   return `
     <div class="no-print flex items-center justify-between gap-3 mb-5">
       <button class="btn btn-ghost" data-action="orders-back" data-testid="btn-orders-back">Back to Lumexa Orders</button>
@@ -5936,63 +6234,66 @@ function renderOrderPrintView() {
     <div id="printable-area" class="card p-8 print-page order-print-page">
       <div class="text-center mb-6">
         <div class="serif text-2xl">LUMEXA USA — PRODUCTION ORDER</div>
-        <div class="text-xs text-ash mt-1">USA → Colombia · All technical information must be confirmed before production.</div>
+        <div class="text-xs text-ash mt-1">Technical sheet · USA → Colombia · Every technical detail is confirmed with the client before production starts.</div>
       </div>
-      <div class="order-print-section-title">Order Information</div>
+      <div class="order-print-section-title">Order</div>
       <div class="order-print-grid">
         ${field('Order #', order.orderNumber)}
-        ${field('Order Date', order.orderDate ? fmtUtcDate(order.orderDate) : '')}
-        ${field('Client Name', order.clientName || contact.name)}
+        ${field('Order date', order.orderDate ? fmtUtcDate(order.orderDate) : '')}
+        ${field('Client', order.clientName || contact.name)}
+        ${field('Project', project ? projectName(contact, project) : '')}
+        ${field('Sales rep', userName(currentOwnerId(contact)).replace(' (you)', ''))}
+        ${field('Contact on site', [order.contactPerson, order.contactPhone].filter(Boolean).join(' · '))}
+        ${field('Delivery / installation address', order.deliveryAddress)}
         ${field('City / State', order.cityState)}
-        ${field('Fixture Model / Design', order.fixtureModel)}
+        ${sale && canViewFinancials() ? field('Estimate', `${sale.description || 'Estimate'} · ${fmtMoney(saleGrandTotal(sale))} · ${saleStatusLabel(sale)}`) : ''}
+      </div>
+      <div class="order-print-section-title">The piece</div>
+      <div class="order-print-grid">
+        ${field('Design / model', order.fixtureModel)}
         ${field('Quantity', order.quantity)}
-        ${field('Fixture Dimensions', order.fixtureDimensions)}
-        ${field('Color Temperature', order.colorTemperature)}
+        ${field('Dimensions', order.fixtureDimensions)}
+        ${field('Grid', order.gridSize)}
+        ${field('Finish', orderFinishLabel(order))}
+        ${field('Colour temperature', order.colorTemperature)}
+        ${field('Dimming', order.dimming)}
+        ${field('Voltage', order.voltage)}
       </div>
-      <div class="order-print-section-title">Technical Information</div>
+      <div class="order-print-section-title">Installation site</div>
       <div class="order-print-grid">
-        ${field('Floor-to-Ceiling Height', order.floorToCeilingHeight)}
-        ${field('Ceiling Type', order.ceilingType)}
-        ${field('Desired Final Fixture Height', order.desiredFinalHeight)}
-        ${field('Required Suspension Cable Length', order.cableLength)}
-        ${field('Driver / Power Supply Location', order.driverLocation)}
-        ${field('Distance to Drivers (if remote)', order.driverDistance)}
-        ${field('Other Driver Location / Notes', order.driverNotes)}
+        ${field('Floor-to-ceiling height', order.floorToCeilingHeight)}
+        ${field('Ceiling type', order.ceilingType)}
+        ${field('Mounting', order.mountingType)}
+        ${field('Desired final height (bottom of the piece)', order.desiredFinalHeight)}
+        ${field('Suspension cable length', order.cableLength)}
+        ${field('Driver / power supply location', order.driverLocation)}
+        ${field('Distance to drivers (if remote)', order.driverDistance)}
+        ${field('Electrical point / driver notes', order.driverNotes)}
       </div>
-      <div class="order-print-section-title">Project Documentation — Required</div>
+      ${order.siteNotes ? `<div class="order-print-notes">${esc(order.siteNotes)}</div>` : ''}
+      <div class="order-print-section-title">Documentation received</div>
       <div class="order-print-grid">
-        ${field('Photos of Space', order.photosRequired)}
-        ${field('Ceiling / Electrical Point Photos', order.ceilingPhotosRequired)}
-        ${field('Renders / Plans', order.rendersRequired)}
+        ${field('Plans with measurements', order.plansReceived ? 'Received' : 'Missing')}
+        ${field('Photos of the space', order.photosReceived ? 'Received' : 'Missing')}
+        ${field('Ceiling / electrical point photos', order.ceilingPhotosReceived ? 'Received' : 'Missing')}
+        ${field('Render approved by the client', order.renderApproved ? 'Yes' : 'Not yet')}
+        ${field('Technical sheet confirmed by the client', order.techSheetSigned ? 'Yes' : 'Not yet')}
       </div>
-      <div class="order-print-section-title">Special Instructions</div>
+      <div class="order-print-section-title">Special instructions</div>
       <div class="order-print-notes">${esc(order.notes || '—')}</div>
-      <div class="order-print-section-title">Final Confirmation</div>
-      <div class="order-print-grid">
-        ${field('Technical Information Confirmed', order.technicalConfirmed)}
-        ${field('Colombia Approval', order.colombiaApproval)}
-        ${field('Production Status', order.productionStatus)}
-      </div>
-      <div class="order-print-section-title">Production Tracking</div>
-      <div class="order-print-grid">
-        ${field('Ordered for Production', order.orderedForProduction ? `Yes${order.orderedForProductionDate ? ' — ' + fmtUtcDate(order.orderedForProductionDate) : ''}` : 'No')}
-        ${field('Delivered', order.delivered ? `Yes${order.deliveredDate ? ' — ' + fmtUtcDate(order.deliveredDate) : ''}` : 'No')}
-        ${field('Installation (if applicable)', order.installed ? `Yes${order.installedDate ? ' — ' + fmtUtcDate(order.installedDate) : ''}` : 'No')}
-      </div>
     </div>`;
 }
 function printOrder() { requestAnimationFrame(() => window.print()); }
 function exportOrdersXlsx() {
   const rows = allOrders().map(o => ({
-    'Order #': o.orderNumber, 'Order Date': o.orderDate, 'Client': o.contactName, 'City/State': o.cityState,
-    'Fixture': o.fixtureModel, 'Qty': o.quantity, 'Dimensions': o.fixtureDimensions, 'Color Temp': o.colorTemperature,
-    'Floor-to-Ceiling': o.floorToCeilingHeight, 'Ceiling Type': o.ceilingType, 'Cable Length': o.cableLength,
-    'Driver Location': o.driverLocation, 'Driver Distance': o.driverDistance,
-    'Technical Confirmed': o.technicalConfirmed, 'Colombia Approval': o.colombiaApproval, 'Production Status': o.productionStatus,
-    'Ordered for Production': o.orderedForProduction ? 'Yes' : 'No', 'Ordered Date': o.orderedForProductionDate,
-    'Delivered': o.delivered ? 'Yes' : 'No', 'Delivered Date': o.deliveredDate,
-    'Installed': o.installed ? 'Yes' : 'No', 'Installed Date': o.installedDate,
-    'Notes': o.notes,
+    'Order #': o.orderNumber, 'Order Date': o.orderDate, 'Client': o.contactName, 'Contact on site': o.contactPerson, 'Contact phone': o.contactPhone,
+    'Delivery address': o.deliveryAddress, 'City/State': o.cityState,
+    'Design': o.fixtureModel, 'Qty': o.quantity, 'Dimensions': o.fixtureDimensions, 'Grid': o.gridSize, 'Finish': orderFinishLabel(o), 'Colour temperature': o.colorTemperature, 'Dimming': o.dimming, 'Voltage': o.voltage,
+    'Floor-to-ceiling': o.floorToCeilingHeight, 'Ceiling type': o.ceilingType, 'Mounting': o.mountingType, 'Final height': o.desiredFinalHeight, 'Cable length': o.cableLength,
+    'Driver location': o.driverLocation, 'Driver distance': o.driverDistance, 'Driver notes': o.driverNotes, 'Site notes': o.siteNotes,
+    'Plans received': o.plansReceived ? 'Yes' : 'No', 'Photos received': o.photosReceived ? 'Yes' : 'No', 'Ceiling photos received': o.ceilingPhotosReceived ? 'Yes' : 'No', 'Render approved': o.renderApproved ? 'Yes' : 'No', 'Technical sheet signed': o.techSheetSigned ? 'Yes' : 'No',
+    'Status': o.productionStatus, 'Production start': o.orderedForProductionDate, 'Expected ship': o.expectedShipDate, 'Shipped': o.shippedDate, 'Carrier': o.carrier, 'Tracking': o.trackingNumber, 'Delivered': o.deliveredDate, 'Installed': o.installedDate,
+    'Special instructions': o.notes,
   }));
   downloadSheet(`lumexa-orders-${exportStamp()}.xlsx`, rows, 'Order Tracker');
 }
@@ -6513,6 +6814,7 @@ function bulkCategoryBarHtml() {
           <option value="__clear__">— Remove region —</option>
         </select>
         <button class="btn btn-ghost" data-action="apply-bulk-region" data-testid="btn-apply-bulk-region">Apply region</button>
+        <button class="btn btn-danger" data-action="bulk-delete-contacts" data-testid="btn-bulk-delete" title="Moves the selected leads to the Trash; restorable for ${TRASH_KEEP_DAYS} days">${svgIcon('trash')} Move to trash</button>
         <button class="btn btn-ghost" data-action="clear-contact-selection" data-testid="btn-clear-selection">Clear selection</button>
       </div>
     </div>`;
@@ -6676,6 +6978,17 @@ function bindBulkCategoryBarHandlers() {
     ui.selectedContactIds.clear();
     saveState(); renderPage();
     toast(`Updated ${ids.size} contact${ids.size===1?'':'s'}.`);
+  }));
+  document.querySelectorAll('[data-action="bulk-delete-contacts"]').forEach(el => el.addEventListener('click', () => {
+    const ids = new Set(ui.selectedContactIds);
+    if (!ids.size) return;
+    const picked = (state.contacts || []).filter(c => ids.has(c.id));
+    if (!picked.length) return;
+    if (!confirm(`Move ${picked.length} lead${picked.length===1?'':'s'} to the trash? Everything on them goes along, and they can be restored from the Trash for ${TRASH_KEEP_DAYS} days.`)) return;
+    const entryIds = trashContacts(picked);
+    ui.selectedContactIds.clear();
+    saveState(); renderAll();
+    toastUndo(`${entryIds.length} lead${entryIds.length===1?'':'s'} moved to the trash.`, entryIds);
   }));
   document.querySelectorAll('[data-action="clear-contact-selection"]').forEach(el => el.addEventListener('click', () => {
     ui.selectedContactIds.clear();
@@ -7601,9 +7914,58 @@ function renderWorkspaceSettings() {
           <button data-testid="btn-import-contacts-json" data-action="import-contacts-json" class="btn btn-ghost" title="For migrating a full export from another CRM">${svgIcon('upload')} Import contacts (.json)</button>
           <button data-testid="btn-find-duplicates" data-action="find-duplicates" class="btn btn-ghost">${svgIcon('search')} Find duplicate leads</button>
           <button data-testid="btn-tidy-phones" data-action="tidy-phones" class="btn btn-ghost" title="Writes every phone number as (305) 555-0100 or +420 777 123 456; the digits never change">${svgIcon('phone')} Tidy phone numbers</button>
+          <button data-testid="btn-open-trash" data-action="open-trash" class="btn btn-ghost" title="Deleted leads, meetings, estimates and more wait here ${TRASH_KEEP_DAYS} days">${svgIcon('trash')} Open the trash${trashEntriesForBrand().length ? ` (${trashEntriesForBrand().length})` : ''}</button>
         </div>` : ''}
       </section>
     </div>`;
+}
+
+/* ----------------- Trash ----------------- */
+function renderTrash() {
+  const entries = trashEntriesForBrand();
+  const canPurge = canManageUsers();
+  const rows = entries.map(entry => {
+    const where = entry.kind === 'contact' ? '' : (entry.contactName ? `on ${entry.contactName}` : '');
+    const by = entry.byName || (entry.byUserId ? (rosterUser(entry.byUserId)?.name || '') : '');
+    const days = trashDaysLeft(entry);
+    return `<div class="trash-row" data-testid="trash-row-${esc(entry.id)}">
+      <span class="trash-kind">${esc(trashKindLabel(entry))}</span>
+      <div class="min-w-0 flex-1">
+        <div class="trash-title truncate">${esc(trashItemTitle(entry))}${where ? ` <span class="text-ash font-normal">· ${esc(where)}</span>` : ''}</div>
+        <div class="trash-meta">Deleted ${esc(relativeDayLabel(entry.deletedAt) || fmtDateTime(entry.deletedAt))}${by ? ` by ${esc(by)}` : ''} · ${days <= 1 ? 'goes for good within a day' : `${days} days left`}</div>
+      </div>
+      <button class="btn btn-primary" data-action="restore-trash" data-id="${esc(entry.id)}" data-testid="btn-restore-${esc(entry.id)}">${svgIcon('refresh')} Restore</button>
+      ${canPurge ? `<button class="btn btn-ghost" data-action="purge-trash" data-id="${esc(entry.id)}" data-testid="btn-purge-${esc(entry.id)}" title="Removes it for good, right now">Delete forever</button>` : ''}
+    </div>`;
+  }).join('');
+  return `
+    <div class="card p-5 mb-4 flex items-center justify-between gap-4 flex-wrap" data-testid="trash-head">
+      <div class="text-sm"><strong>${entries.length}</strong> ${entries.length === 1 ? 'item' : 'items'} in the trash · ${esc(BRANDS[activeBrand()]?.name || '')}<div class="text-xs text-ash mt-1">Restore puts a lead, meeting, estimate or anything else back exactly where it was. Anything older than ${TRASH_KEEP_DAYS} days leaves on its own.</div></div>
+      ${entries.length && canPurge ? `<button class="btn btn-danger" data-action="empty-trash" data-testid="btn-empty-trash">${svgIcon('trash')} Empty trash</button>` : ''}
+    </div>
+    ${entries.length ? `<div class="card" data-testid="trash-list">${rows}</div>` : `<div class="card px-5 py-10 text-center text-ash text-sm" data-testid="trash-empty">The trash is empty. Deleted leads, meetings, estimates and more land here and can be restored for ${TRASH_KEEP_DAYS} days.</div>`}`;
+}
+function bindTrashHandlers(root) {
+  const scope = root || document;
+  scope.querySelectorAll('[data-action="restore-trash"]').forEach(el => el.addEventListener('click', () => {
+    const r = restoreTrashEntry(el.getAttribute('data-id'));
+    saveState(); renderAll();
+    toast(r.ok ? `${trashKindLabel(r.entry)} restored.` : (r.reason === 'lead-missing' ? 'The lead this belonged to is gone for good, so it cannot go back.' : 'Already gone.'));
+  }));
+  scope.querySelectorAll('[data-action="purge-trash"]').forEach(el => el.addEventListener('click', () => {
+    const entry = trashEntry(el.getAttribute('data-id'));
+    if (!entry || !confirm(`Delete "${trashItemTitle(entry)}" forever? This cannot be undone.`)) return;
+    purgeTrashEntry(entry.id);
+    saveState(); renderAll();
+    toast('Deleted forever.');
+  }));
+  scope.querySelectorAll('[data-action="empty-trash"]').forEach(el => el.addEventListener('click', () => {
+    const n = trashEntriesForBrand().length;
+    if (!n || !confirm(`Delete all ${n} item${n===1?'':'s'} in the trash forever? This cannot be undone.`)) return;
+    emptyTrash();
+    saveState(); renderAll();
+    toast('Trash emptied.');
+  }));
 }
 
 /* ----------------- Tasks ----------------- */
@@ -9090,27 +9452,29 @@ function renderCommunicationHistory(calls) {
 }
 
 function orderStatusChip(status) {
-  const tone = status === 'Completed' ? 'chip-paid' : (status === 'Shipped' || status === 'Ready to Ship' ? 'chip-project' : (status === 'Pending Technical Information' ? 'chip-cold' : 'chip-warm'));
+  const tone = status === 'Completed' || status === 'Installed' || status === 'Delivered' ? 'chip-paid' : (['Shipped','Ready to ship'].includes(status) ? 'chip-project' : (status === 'Awaiting technical info' ? 'chip-cold' : 'chip-warm'));
   return `<span class="chip ${tone}">${esc(status || ORDER_PRODUCTION_STATUSES[0])}</span>`;
 }
-function renderOrderRow(o) {
+function renderOrderRow(o, c) {
+  const docs = orderDocsSummary(o);
+  const spec = [o.fixtureDimensions, orderFinishLabel(o), o.colorTemperature, o.dimming && o.dimming !== 'TRIAC (standard)' ? o.dimming : ''].filter(Boolean).join(' · ');
+  const milestones = [['orderedForProductionDate','Production'], ['expectedShipDate','Ships'], ['shippedDate','Shipped'], ['deliveredDate','Delivered'], ['installedDate','Installed']].filter(([k]) => o[k]).map(([k, l]) => `${l} ${fmtUtcDate(o[k])}`).join(' · ');
+  const project = c ? orderProject(c, o) : null;
   return `
     <div class="py-3" data-testid="order-row-${o.id}">
       <div class="flex items-center justify-between gap-3">
         <div class="min-w-0">
-          <div class="text-sm font-semibold">${esc(o.orderNumber || 'Order')} · ${esc(o.fixtureModel || 'Fixture TBD')}${o.quantity ? ` × ${esc(o.quantity)}` : ''}</div>
-          <div class="text-xs text-ash mono mt-0.5">${fmtUtcDate(o.orderDate)} ${orderStatusChip(o.productionStatus)}</div>
+          <div class="text-sm font-semibold">${esc(o.orderNumber || 'Order')} · ${esc(o.fixtureModel || 'Design TBD')}${o.quantity ? ` × ${esc(o.quantity)}` : ''}${project ? ` <span class="text-ash font-normal">· ${esc(projectName(c, project))}</span>` : ''}</div>
+          <div class="text-xs text-ash mt-0.5">${esc(spec || 'Spec not filled in yet')}</div>
+          <div class="text-xs text-ash mono mt-0.5">${fmtUtcDate(o.orderDate)}${milestones ? ` · ${esc(milestones)}` : ''}</div>
+          ${docs.missing.length ? `<div class="text-xs mt-1" style="color:var(--crm-ember)">Missing: ${esc(docs.missing.join(', '))}</div>` : '<div class="text-xs mt-1 text-ash">All documentation in.</div>'}
         </div>
         <div class="flex items-center gap-2 shrink-0">
+          <select class="select" style="width:auto" data-action="order-status" data-order-id="${o.id}" data-testid="order-status-${o.id}" aria-label="Order status">${ORDER_PRODUCTION_STATUSES.map(s => `<option value="${esc(s)}" ${o.productionStatus === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
           <button class="btn btn-ghost" data-action="view-print-order" data-order-id="${o.id}" data-testid="btn-print-order-${o.id}" title="View & export PDF">${svgIcon('print')}</button>
           <button class="btn btn-ghost" data-action="edit-order" data-order-id="${o.id}" data-testid="btn-edit-order-${o.id}" title="Edit">${svgIcon('pencil')}</button>
           <button class="btn btn-danger" data-action="delete-order" data-order-id="${o.id}" title="Delete">${svgIcon('trash')}</button>
         </div>
-      </div>
-      <div class="flex items-center gap-4 mt-2 text-xs flex-wrap">
-        <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" data-action="toggle-order-flag" data-order-id="${o.id}" data-flag="orderedForProduction" ${o.orderedForProduction?'checked':''}/> Ordered for production${o.orderedForProduction && o.orderedForProductionDate ? ` · ${fmtUtcDate(o.orderedForProductionDate)}` : ''}</label>
-        <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" data-action="toggle-order-flag" data-order-id="${o.id}" data-flag="delivered" ${o.delivered?'checked':''}/> Delivered${o.delivered && o.deliveredDate ? ` · ${fmtUtcDate(o.deliveredDate)}` : ''}</label>
-        <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" data-action="toggle-order-flag" data-order-id="${o.id}" data-flag="installed" ${o.installed?'checked':''}/> Installation (if applicable)${o.installed && o.installedDate ? ` · ${fmtUtcDate(o.installedDate)}` : ''}</label>
       </div>
     </div>`;
 }
@@ -9122,7 +9486,7 @@ function renderOrdersSection(c, orders) {
           <button class="btn btn-primary" data-action="add-order" data-testid="btn-add-order">${svgIcon('plus')} Add order</button>
         </div>
         <div class="mt-4 divide-row">
-          ${orders.length === 0 ? `<div class="text-sm text-ash py-4">No production orders yet.</div>` : orders.map(o => renderOrderRow(o)).join('')}
+          ${orders.length === 0 ? `<div class="text-sm text-ash py-4">No production orders yet. An order carries the technical sheet: the piece, the site, the documentation and special instructions. Track production from the status next to each order.</div>` : orders.map(o => renderOrderRow(o, c)).join('')}
         </div>
       </section>`;
 }
@@ -9181,12 +9545,12 @@ function drawerHeadHtml(c, moreLoggingHtml) {
             ? `<button class="btn btn-primary" data-action="reopen-project" data-project-id="${esc(p.id)}" data-testid="btn-reopen-project">Reopen project</button>`
             : `<button class="btn btn-primary" data-action="advance-stage" data-testid="btn-advance-stage" ${next ? '' : 'disabled'}>${next === 'Won' ? 'Mark as won' : (next ? `Move to ${esc(next)}` : 'On hold')}</button><button class="btn btn-ghost" data-action="mark-lost" data-project-id="${esc(p.id)}" data-testid="btn-mark-lost" title="Close this project as lost and archive it">Mark lost</button>`)
             : `<button class="btn btn-primary" data-action="add-project" data-testid="btn-add-project-head">${svgIcon('plus')} Start a project</button>`}
-          <button class="btn btn-ghost" data-action="add-render-request" data-testid="btn-add-render-request-head">Request render</button>
+          ${p && projectClosed(p) ? '' : `<button class="btn btn-ghost" data-action="add-render-request" data-testid="btn-add-render-request-head">Request render</button>`}
           <label class="reassign"><span>${svgIcon('users')} ${esc(userName(currentOwnerId(c)).replace(' (you)', ''))}</span>
             <select data-owner-select data-testid="contact-owner-select" aria-label="Reassign lead"><option value="">Unassigned</option>${rosterUsers().map(user => `<option value="${esc(user.id)}" ${currentOwnerId(c)===user.id?'selected':''}>${esc(user.name || user.email || 'Teammate')}</option>`).join('')}</select></label>
           <button class="btn btn-ghost" data-action="open-full-view" data-testid="btn-open-full-view" title="Open this lead as a full page">${svgIcon('columns')} Full view</button>
         </div>
-        <div class="nextstep-card ${holderDue && (holderDue.tone === 'text-ember' || /overdue/i.test(holderDue.label || '')) ? 'late' : ''}" data-testid="nextstep-card">
+        ${p && projectClosed(p) ? `<div class="nextstep-card" data-testid="nextstep-closed"><div class="eyebrow">${esc(projectName(c, p))} · closed</div><div class="text-sm mt-1"><strong>${esc(closedProjectSummary(c, p))}</strong> — archived with its estimates and renders. Reopen it to add a next step, an estimate or a render.</div></div>` : `<div class="nextstep-card ${holderDue && (holderDue.tone === 'text-ember' || /overdue/i.test(holderDue.label || '')) ? 'late' : ''}" data-testid="nextstep-card">
           <div class="eyebrow">Next step${p ? ` · ${esc(projectName(c, p))}` : ''}${holderDue ? ` · ${esc(holderDue.label)}` : ''}</div>
           <div class="nextstep-row">
             ${p ? `<input class="input" data-project-field="nextStep" data-project-id="${esc(p.id)}" data-testid="contact-nextstep-input" value="${esc(p.nextStep||'')}" placeholder="What should happen next on this project?"/>
@@ -9198,7 +9562,7 @@ function drawerHeadHtml(c, moreLoggingHtml) {
             <button class="btn btn-primary" data-action="complete-next-action" data-id="${esc(c.id)}" ${p ? `data-project-id="${esc(p.id)}"` : ''} data-testid="btn-next-done">Done</button>
             <button class="btn btn-ghost" data-action="snooze-next" data-testid="btn-next-snooze">Snooze to tomorrow</button>
           </div>
-        </div>
+        </div>`}
         <div class="logstrip" data-testid="drawer-logstrip">
           <textarea id="quick-log-notes" rows="2" placeholder="Log a call, WhatsApp, email or note…">${esc(ui.quickLogNotes || '')}</textarea>
           <div class="logstrip-row">
@@ -9711,7 +10075,7 @@ function renderContactDrawer() {
       </section>
 
       <div class="px-7 py-4 bg-paper border-t border-sand flex justify-between">
-        <button class="btn btn-danger" data-action="delete-contact" data-testid="btn-delete-contact">${svgIcon('trash')} Delete contact</button>
+        <button class="btn btn-danger" data-action="delete-contact" data-testid="btn-delete-contact" title="Goes to the Trash; restorable for ${TRASH_KEEP_DAYS} days">${svgIcon('trash')} Move to trash</button>
         <button class="btn btn-primary" data-action="close-drawer">Done</button>
       </div>
     </aside>
@@ -9906,6 +10270,7 @@ function bindSidebarHandlers() {
     if (a === 'import-xlsx')   el.addEventListener('click', importXlsx);
     if (a === 'find-duplicates') el.addEventListener('click', findDuplicateLeads);
     if (a === 'tidy-phones') el.addEventListener('click', tidyPhoneNumbers);
+    if (a === 'open-trash') el.addEventListener('click', () => navigateTo('trash'));
     if (a === 'pull-cloud')    el.addEventListener('click', () => pullFromBackend(false));
     if (a === 'logout')        el.addEventListener('click', logout);
     if (a === 'toggle-mobile-nav') el.addEventListener('click', () => { ui.mobileNavOpen = !ui.mobileNavOpen; renderAll(); });
@@ -10320,9 +10685,8 @@ function bindPageHandlers() {
     const id = el.getAttribute('data-calendar-delete');
     const event = (state.calendarEvents || []).find(item => item.id === id);
     if (!event || !confirm(`Delete reminder "${event.title}"?`)) return;
-    recordDeletion(id);
-    state.calendarEvents = state.calendarEvents.filter(item => item.id !== id);
-    saveState(); renderPage(); toast('Reminder deleted.');
+    const entryId = trashTopLevelItem('calendarEvents', id);
+    saveState(); renderPage(); toastUndo('Reminder moved to the trash.', [entryId]);
   }));
 
   // Contacts tabs (lightweight refresh, not full page render)
@@ -10517,6 +10881,7 @@ function bindPageHandlers() {
   bindPageHandlersRest();
 }
 function planNextActionFor(contact, project = nextStepTarget(contact)) {
+  if (project && projectLocked(project)) { toast('This project is closed — reopen it to plan a next step.'); return; }
   {
     const holder = project || contact;
     const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1); tomorrow.setHours(9, 0, 0, 0);
@@ -10564,7 +10929,9 @@ function bindPageHandlersRest() {
     if (a === 'import-xlsx') el.addEventListener('click', importXlsx);
     if (a === 'find-duplicates') el.addEventListener('click', findDuplicateLeads);
     if (a === 'tidy-phones') el.addEventListener('click', tidyPhoneNumbers);
+    if (a === 'open-trash') el.addEventListener('click', () => navigateTo('trash'));
   });
+  if (ui.page === 'trash') bindTrashHandlers(document.getElementById('page-root'));
 
   // Row clicks
   document.querySelectorAll('[data-action="open-contact"]').forEach(el => {
@@ -10852,6 +11219,7 @@ function bindDrawerHandlers() {
   document.querySelectorAll('[data-action="snooze-next"]').forEach(el => el.addEventListener('click', () => {
     const t = new Date(); t.setDate(t.getDate() + 1); t.setHours(9, 0, 0, 0);
     const holder = drawerProject(c) || c;
+    if (holder !== c && projectLocked(holder)) { toast('This project is closed — reopen it to plan a next step.'); return; }
     holder.nextActionDue = localDatetimeValue(t);
     if (holder !== c) { holder.updatedAt = new Date().toISOString(); syncProjectMirror(c); }
     saveState(); renderContactDrawer(); if (ui.page !== 'contacts') renderPage(); else updateContactsList();
@@ -10872,6 +11240,7 @@ function bindDrawerHandlers() {
     const label = el.getAttribute('data-project-label');
     const p = findProject(c, el.getAttribute('data-project-id'));
     if (!PROJECT_LABELS.includes(label) || !p) return;
+    if (projectLocked(p)) { toast('This project is closed — reopen it to make changes.'); return; }
     p.labels = p.labels.includes(label) ? p.labels.filter(item => item !== label) : [...p.labels, label];
     p.updatedAt = new Date().toISOString();
     syncProjectMirror(c);
@@ -10883,6 +11252,7 @@ function bindDrawerHandlers() {
       const p = findProject(c, el.getAttribute('data-project-id'));
       const field = el.getAttribute('data-project-field');
       if (!p || !['name','stage','brand','notes','nextStep','nextActionDue'].includes(field)) return;
+      if (projectLocked(p)) { toast('This project is closed — reopen it to make changes.'); return; }
       if (field === 'stage' && !PROJECT_STAGES.some(stage => stage.id === el.value)) return;
       if (field === 'brand' && !(el.value === '' || BRANDS[el.value])) return;
       if (p[field] === el.value) return;
@@ -10906,11 +11276,11 @@ function bindDrawerHandlers() {
   document.querySelectorAll('[data-action="remove-project"]').forEach(el => el.addEventListener('click', () => {
     const p = findProject(c, el.getAttribute('data-project-id'));
     if (!p) return;
-    if (!confirm(`Remove ${projectName(c, p)} from ${c.name || 'this lead'}? Estimates stay on the lead.`)) return;
-    c.projects = contactProjects(c).filter(item => item.id !== p.id);
-    recordDeletion(p.id);
-    syncProjectMirror(c);
+    if (!confirm(`Remove ${projectName(c, p)} from ${c.name || 'this lead'}? Estimates stay on the lead; the project waits in the trash.`)) return;
+    c.projects = contactProjects(c);
+    const entryId = trashSubItem(c, 'projects', p.id);
     saveState(); renderContactDrawer();
+    toastUndo('Project moved to the trash.', [entryId]);
     if (ui.page === 'projects' || ui.page === 'contacts') renderPage();
     toast(`${projectName(c, p)} removed.`);
   }));
@@ -11052,10 +11422,10 @@ function bindDrawerHandlers() {
   document.querySelectorAll('[data-action="delete-subcontact"]').forEach(el => {
     el.addEventListener('click', () => {
       const person = (c.subcontacts || []).find(item => item.id === el.getAttribute('data-id'));
-      if (!person || !confirm(`Delete ${person.name} from this company?`)) return;
-      recordDeletion(person.id);
-      c.subcontacts = (c.subcontacts || []).filter(item => item.id !== person.id);
+      if (!person || !confirm(`Remove ${person.name} from this company?`)) return;
+      const entryId = trashSubItem(c, 'subcontacts', person.id);
       saveState();
+      toastUndo(`${person.name} moved to the trash.`, [entryId]);
       if (ui.page === 'contacts') renderPage();
       renderContactDrawer();
       toast('Company contact removed.');
@@ -11106,10 +11476,10 @@ function bindDrawerHandlers() {
   document.querySelectorAll('[data-action="delete-address"]').forEach(el => {
     el.addEventListener('click', () => {
       const a = (c.addresses || []).find(item => item.id === el.getAttribute('data-id'));
-      if (!a || !confirm(`Delete the ${a.label || ''} address ${addressOneLine(a)}?`)) return;
-      recordDeletion(a.id);
-      c.addresses = (c.addresses || []).filter(item => item.id !== a.id);
+      if (!a || !confirm(`Remove the ${a.label || ''} address ${addressOneLine(a)}?`)) return;
+      const entryId = trashSubItem(c, 'addresses', a.id);
       saveState();
+      toastUndo('Address moved to the trash.', [entryId]);
       if (ui.page === 'contacts') renderPage();
       renderContactDrawer();
       toast('Address removed.');
@@ -11181,7 +11551,7 @@ function bindDrawerHandlers() {
     });
   }));
   document.querySelectorAll('[data-action="delete-meeting"]').forEach(el => {
-    el.addEventListener('click', () => { if (!confirm('Delete this meeting?')) return; recordDeletion(el.getAttribute('data-id')); c.meetings = (c.meetings||[]).filter(x => x.id !== el.getAttribute('data-id')); saveState(); renderContactDrawer(); });
+    el.addEventListener('click', () => { if (!confirm('Delete this meeting?')) return; const entryId = trashSubItem(c, 'meetings', el.getAttribute('data-id')); saveState(); renderContactDrawer(); toastUndo('Meeting moved to the trash.', [entryId]); });
   });
   // Enter / cancel / save meeting edit
   document.querySelectorAll('[data-action="edit-meeting"]').forEach(el => {
@@ -11314,7 +11684,7 @@ function bindDrawerHandlers() {
     });
   });
   document.querySelectorAll('[data-action="delete-call"]').forEach(el => {
-    el.addEventListener('click', () => { if (!confirm('Delete this log entry?')) return; recordDeletion(el.getAttribute('data-id')); c.calls = (c.calls||[]).filter(x => x.id !== el.getAttribute('data-id')); invalidateNoResponseResult(); saveState(); renderContactDrawer(); });
+    el.addEventListener('click', () => { if (!confirm('Delete this log entry?')) return; const entryId = trashSubItem(c, 'calls', el.getAttribute('data-id')); saveState(); renderContactDrawer(); toastUndo('Log entry moved to the trash.', [entryId]); });
   });
   // Enter edit mode for a comm entry
   document.querySelectorAll('[data-action="edit-comm"]').forEach(el => {
@@ -11379,10 +11749,9 @@ function bindDrawerHandlers() {
     const id = el.getAttribute('data-id');
     const f = (c.files || []).find(x => x.id === id); if (!f) return;
     if (!confirm(`Remove the link "${f.label || fileLinkHost(f.url)}"? The files in the cloud are not touched.`)) return;
-    recordDeletion(id);
-    c.files = c.files.filter(x => x.id !== id);
+    const entryId = trashSubItem(c, 'files', id);
     saveState(); renderContactDrawer();
-    toast('Link removed.');
+    toastUndo('Link moved to the trash.', [entryId]);
   }));
 
   document.querySelectorAll('[data-action="add-render-request"]').forEach(el => {
@@ -11415,10 +11784,9 @@ function bindDrawerHandlers() {
   document.querySelectorAll('[data-action="delete-render-request"]').forEach(el => {
     el.addEventListener('click', () => {
       if (!confirm('Delete this render request?')) return;
-      recordDeletion(el.getAttribute('data-id'));
-      c.renderRequests = (c.renderRequests || []).filter(x => x.id !== el.getAttribute('data-id'));
+      const entryId = trashSubItem(c, 'renderRequests', el.getAttribute('data-id'));
       saveState(); renderContactDrawer();
-      toast('Render request deleted.');
+      toastUndo('Render request moved to the trash.', [entryId]);
     });
   });
   document.querySelectorAll('[data-action="edit-render-request"]').forEach(el => {
@@ -11455,7 +11823,7 @@ function bindDrawerHandlers() {
         fields: [
           { key:'description', label:'Render description', type:'text', placeholder:'e.g. Kitchen pendant options' },
           { key:'date', label:'Sent on', type:'date', value: today },
-          ...(contactProjects(c).length ? [{ key:'projectId', label:'Project', type:'select', value: (drawerProject(c) || primaryProject(c))?.id || '', options: [{ value:'', label:'— not tied to a project' }, ...contactProjects(c).map(p => ({ value:p.id, label:projectName(c, p) }))] }] : []),
+          ...(contactProjects(c).length ? [{ key:'projectId', label:'Project', type:'select', value: (() => { const d = drawerProject(c); return d && !projectClosed(d) ? d.id : (openProjects(c)[0]?.id || ''); })(), options: [{ value:'', label:'— not tied to a project' }, ...openProjects(c).map(p => ({ value:p.id, label:projectName(c, p) }))], help: openProjects(c).length < contactProjects(c).length ? 'Closed projects are not listed — reopen one to add to it.' : '' }] : []),
           { key:'notes', label:'Notes (optional)', type:'textarea', rows:3, placeholder:'What was included and what should happen next?' },
         ],
         submitLabel: 'Add render',
@@ -11478,10 +11846,9 @@ function bindDrawerHandlers() {
   document.querySelectorAll('[data-action="delete-render"]').forEach(el => {
     el.addEventListener('click', () => {
       if (!confirm('Delete this render?')) return;
-      recordDeletion(el.getAttribute('data-id'));
-      c.renders = (c.renders || []).filter(x => x.id !== el.getAttribute('data-id'));
+      const entryId = trashSubItem(c, 'renders', el.getAttribute('data-id'));
       saveState(); renderContactDrawer();
-      toast('Render record deleted.');
+      toastUndo('Render moved to the trash.', [entryId]);
     });
   });
   document.querySelectorAll('[data-action="edit-render"]').forEach(el => {
@@ -11523,7 +11890,7 @@ function bindDrawerHandlers() {
           { key:'shipping', label:'Shipping (USD)', type:'number', step:'0.01', min:0, placeholder:'0.00', help:'Part of what the client pays, but no commission and not counted in sales totals.' },
           { key:'installation', label:'Installation (USD)', type:'number', step:'0.01', min:0, placeholder:'0.00', help:'Recorded only — no commission, not counted in sales totals.' },
           { key:'date', label:'Logged on', type:'date', value: today },
-          ...(contactProjects(c).length ? [{ key:'projectId', label:'Project', type:'select', value: (drawerProject(c) || primaryProject(c))?.id || '', options: [{ value:'', label:'— not tied to a project' }, ...contactProjects(c).map(p => ({ value:p.id, label:projectName(c, p) }))] }] : []),
+          ...(contactProjects(c).length ? [{ key:'projectId', label:'Project', type:'select', value: (() => { const d = drawerProject(c); return d && !projectClosed(d) ? d.id : (openProjects(c)[0]?.id || ''); })(), options: [{ value:'', label:'— not tied to a project' }, ...openProjects(c).map(p => ({ value:p.id, label:projectName(c, p) }))], help: openProjects(c).length < contactProjects(c).length ? 'Closed projects are not listed — reopen one to add to it.' : '' }] : []),
           ...(saleOptionChoices(c, null).length > 1 ? [{ key:'optionOf', label:'Part of a set of options?', type:'select', value:'', options: saleOptionChoices(c, null), help:'Pick this when the client will choose between this and another open estimate (e.g. two fixture options for the same room). A set counts as one estimate in the pipeline and in totals; when one sells, the others are archived as not chosen.' }] : []),
         ],
         submitLabel: 'Add estimate',
@@ -11640,7 +12007,7 @@ function bindDrawerHandlers() {
     });
   });
   document.querySelectorAll('[data-action="delete-sale"]').forEach(el => {
-    el.addEventListener('click', () => { if (!confirm('Delete this estimate / sale?')) return; recordDeletion(el.getAttribute('data-id')); c.sales = (c.sales||[]).filter(x => x.id !== el.getAttribute('data-id')); tidyOptionGroups(c); saveState(); renderContactDrawer(); });
+    el.addEventListener('click', () => { if (!confirm('Delete this estimate / sale?')) return; const entryId = trashSubItem(c, 'sales', el.getAttribute('data-id')); saveState(); renderContactDrawer(); toastUndo('Estimate moved to the trash.', [entryId]); });
   });
   // Owner-only fix for a sale that was logged or marked sold by the wrong person (e.g. a
   // manager entering it on a teammate's behalf) — corrects who gets commission credit without
@@ -11679,13 +12046,13 @@ function bindDrawerHandlers() {
     el.addEventListener('click', () => {
       openModal({
         title: 'Add production order',
-        subtitle: 'Fully editable — matches the Lumexa USA order form. Export it as a PDF once saved.',
-        fields: orderModalFields({ clientName: c.name || '' }),
+        subtitle: 'The technical sheet and the production tracker in one: the piece, the site, what has been received, and where it stands. Export it as a PDF once saved.',
+        fields: orderModalFields({ clientName: c.name || '' }, c),
         submitLabel: 'Add order',
         onSubmit: v => {
-          if (!v.orderNumber.trim() && !v.fixtureModel.trim()) { toast('Add at least an order number or fixture model.'); return false; }
+          if (!String(v.orderNumber || '').trim() && !String(v.fixtureModel || '').trim()) { toast('Add at least an order number or a design.'); return false; }
           c.orders = c.orders || [];
-          const record = orderValuesToRecord(v, null);
+          const record = orderValuesToRecord(v, null, c);
           record.id = cryptoId();
           record.createdAt = new Date().toISOString();
           record.createdByUserId = ui.currentUser?.id || '';
@@ -11702,10 +12069,10 @@ function bindDrawerHandlers() {
       if (!o) return;
       openModal({
         title: `Edit order${o.orderNumber ? ` ${o.orderNumber}` : ''}`,
-        fields: orderModalFields(o),
+        fields: orderModalFields(o, c),
         submitLabel: 'Save order',
         onSubmit: v => {
-          Object.assign(o, orderValuesToRecord(v, o));
+          Object.assign(o, orderValuesToRecord(v, o, c));
           saveState(); renderContactDrawer();
           toast('Order updated.');
         },
@@ -11715,19 +12082,17 @@ function bindDrawerHandlers() {
   document.querySelectorAll('[data-action="delete-order"]').forEach(el => {
     el.addEventListener('click', () => {
       if (!confirm('Delete this production order?')) return;
-      recordDeletion(el.getAttribute('data-order-id'));
-      c.orders = (c.orders || []).filter(x => x.id !== el.getAttribute('data-order-id'));
+      const entryId = trashSubItem(c, 'orders', el.getAttribute('data-order-id'));
       saveState(); renderContactDrawer();
+      toastUndo('Production order moved to the trash.', [entryId]);
     });
   });
-  document.querySelectorAll('[data-action="toggle-order-flag"]').forEach(el => {
+  document.querySelectorAll('[data-action="order-status"]').forEach(el => {
     el.addEventListener('change', () => {
       const o = (c.orders || []).find(x => x.id === el.getAttribute('data-order-id'));
-      if (!o) return;
-      const flag = el.getAttribute('data-flag');
-      o[flag] = el.checked;
-      o[`${flag}Date`] = el.checked ? localDateKey(new Date()) : '';
+      if (!o || !applyOrderStatus(o, el.value)) return;
       saveState(); renderContactDrawer();
+      toast(`Order ${o.orderNumber || ''} → ${o.productionStatus}.`);
     });
   });
   document.querySelectorAll('[data-action="view-print-order"]').forEach(el => {
@@ -11821,16 +12186,13 @@ function bindDrawerHandlers() {
     toast(makingCampaign ? 'Marked as an advertisement campaign lead.' : 'Moved back to regular leads.');
   });
 
-  // Delete contact
+  // Delete contact → trash (restorable for TRASH_KEEP_DAYS)
   const btnDel = document.querySelector('[data-action="delete-contact"]');
   if (btnDel) btnDel.addEventListener('click', () => {
-    if (!confirm(`Delete contact "${c.name}"? This cannot be undone.`)) return;
-    // Contacts holding financial records are deliberately kept by the backend (it re-adds them),
-    // so only tombstone the ones that will actually stay deleted.
-    if (!(c.sales || []).length) recordDeletion(c.id);
-    state.contacts = state.contacts.filter(x => x.id !== c.id);
-    ui.drawerContactId = null;
+    if (!confirm(`Move "${c.name || 'this lead'}" to the trash? It can be restored from the Trash for ${TRASH_KEEP_DAYS} days.`)) return;
+    const entryId = trashContact(c);
     saveState(); renderAll();
+    toastUndo(`${c.name || 'Lead'} moved to the trash.`, [entryId]);
   });
 }
 
@@ -11860,12 +12222,10 @@ function isBlankContact(c) {
 function cleanupBlankContacts() {
   const blanks = visibleContacts().filter(isBlankContact);
   if (!blanks.length) { toast('No empty draft contacts found.'); return; }
-  if (!confirm(`Delete ${blanks.length} empty draft contact${blanks.length===1?'':'s'} with no information entered? This cannot be undone.`)) return;
-  const blankIds = new Set(blanks.map(item => item.id));
-  recordDeletion(...blankIds);
-  state.contacts = state.contacts.filter(item => !blankIds.has(item.id));
-  if (blankIds.has(ui.drawerContactId)) ui.drawerContactId = null;
+  if (!confirm(`Move ${blanks.length} empty draft contact${blanks.length===1?'':'s'} with no information entered to the trash?`)) return;
+  const entryIds = trashContacts(blanks);
   saveState(); renderAll();
+  toastUndo(`${entryIds.length} empty draft${entryIds.length===1?'':'s'} moved to the trash.`, entryIds);
   toast(`Deleted ${blanks.length} empty draft contact${blanks.length===1?'':'s'}.`);
 }
 
@@ -12167,9 +12527,8 @@ function runTask(id, options = {}) {
 }
 function deleteTask(id) {
   if (!confirm('Delete this task?')) return;
-  recordDeletion(id);
-  state.tasks = state.tasks.filter(x => x.id !== id);
-  saveState(); renderPage();
+  const entryId = trashTopLevelItem('tasks', id);
+  saveState(); renderPage(); toastUndo('Automation moved to the trash.', [entryId]);
 }
 
 /* ----------------- Backup / Import ----------------- */
@@ -12854,6 +13213,28 @@ function toast(msg) {
   root.innerHTML = `<div class="toast" data-testid="toast">${esc(msg)}</div>`;
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { root.innerHTML = ''; }, 2400);
+}
+// "Moved to the trash · Undo": the undo restores the given trash entries on the spot.
+function toastUndo(msg, entryIds) {
+  const ids = (entryIds || []).filter(Boolean);
+  ui.lastTrashEntryIds = ids;
+  const root = document.getElementById('toast-root');
+  if (!root) return;
+  root.innerHTML = `<div class="toast toast-undo" data-testid="toast">${esc(msg)}${ids.length ? ` <button type="button" class="toast-undo-btn" data-action="undo-trash" data-testid="btn-undo-trash">Undo</button>` : ''}</div>`;
+  const btn = root.querySelector && root.querySelector('[data-action="undo-trash"]');
+  if (btn) btn.addEventListener('click', () => { root.innerHTML = ''; undoLastTrash(); });
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { root.innerHTML = ''; }, 8000);
+}
+function undoLastTrash() {
+  const ids = ui.lastTrashEntryIds || [];
+  ui.lastTrashEntryIds = [];
+  let n = 0;
+  for (const id of ids) if (restoreTrashEntry(id).ok) n++;
+  if (!n) { toast('Nothing to undo.'); return 0; }
+  saveState(); renderAll();
+  toast(n === 1 ? 'Restored.' : `Restored ${n} items.`);
+  return n;
 }
 
 /* ----------------- modal forms ----------------- */

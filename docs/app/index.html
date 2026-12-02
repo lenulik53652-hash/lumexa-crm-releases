@@ -1381,7 +1381,7 @@
 
 const STORAGE_KEY = 'lumexa_crm_state_v2';
 const CLOUD_BASE_STORAGE_KEY = 'lumexa_crm_cloud_base_v1';
-const CRM_BUILD_BADGE = 'build 2026-12-01.2';
+const CRM_BUILD_BADGE = 'build 2026-12-02.1';
 /* ----------------- time zone -----------------
    Every day, week and month boundary and every displayed time follows the workspace time zone
    (Settings → Workspace), Miami by default, so the whole team sees one calendar wherever a
@@ -2092,20 +2092,6 @@ function orderModalFields(o, c) {
     check('techSheetSigned', 'Technical sheet confirmed by the client'),
     { key:'_h5', type:'html', html:'<div class="order-form-section">Special instructions</div>' },
     { key:'notes', label:'Special instructions for production', type:'textarea', rows:3, value:o?.notes || '' },
-    { key:'_h6', type:'html', html:'<div class="order-form-section">Approvals &amp; tracking</div>' },
-    check('technicalConfirmed', 'Technical information confirmed (ready for Colombia)'),
-    { key:'technicalConfirmedOn', label:'Confirmed on', type:'date', value:o?.technicalConfirmedOn || '' },
-    { key:'colombiaApproval', label:'Production approval (Colombia)', type:'select', value:o?.colombiaApproval || '', options:[{value:'',label:'—'},{value:'Pending',label:'Pending'},{value:'Approved',label:'Approved'}] },
-    { key:'colombiaApprovedOn', label:'Approved on', type:'date', value:o?.colombiaApprovedOn || '' },
-    { key:'paymentReceivedOn', label:'Payment received on', type:'date', value:o?.paymentReceivedOn || (sale && sale.paidOn) || '', help:'Production starts after payment; up to 2 months from here.' },
-    { key:'productionStatus', label:'Status', type:'select', value:o?.productionStatus || ORDER_PRODUCTION_STATUSES[0], options: ORDER_PRODUCTION_STATUSES.map(v => ({value:v, label:v})), help:'Moving the status stamps the milestone dates below when they are empty.' },
-    { key:'orderedForProductionDate', label:'Production start', type:'date', value:o?.orderedForProductionDate || '' },
-    { key:'expectedShipDate', label:'Expected ship date', type:'date', value:o?.expectedShipDate || '' },
-    { key:'shippedDate', label:'Shipped on', type:'date', value:o?.shippedDate || '' },
-    { key:'carrier', label:'Carrier', type:'text', value:o?.carrier || '' },
-    { key:'trackingNumber', label:'Tracking number', type:'text', value:o?.trackingNumber || '' },
-    { key:'deliveredDate', label:'Delivered on', type:'date', value:o?.deliveredDate || '' },
-    { key:'installedDate', label:'Installed on (if applicable)', type:'date', value:o?.installedDate || '' },
   ];
 }
 function orderValuesToRecord(v, existing, c) {
@@ -6152,7 +6138,6 @@ function renderOrderPrintView() {
         ${field('Delivery / installation address', order.deliveryAddress)}
         ${field('City / State', order.cityState)}
         ${sale && canViewFinancials() ? field('Estimate', `${sale.description || 'Estimate'} · ${fmtMoney(saleGrandTotal(sale))} · ${saleStatusLabel(sale)}`) : ''}
-        ${field('Payment received', order.paymentReceivedOn ? fmtUtcDate(order.paymentReceivedOn) : (sale && sale.paidOn ? fmtUtcDate(sale.paidOn) : 'Not yet'))}
       </div>
       <div class="order-print-section-title">The piece</div>
       <div class="order-print-grid">
@@ -6187,20 +6172,6 @@ function renderOrderPrintView() {
       </div>
       <div class="order-print-section-title">Special instructions</div>
       <div class="order-print-notes">${esc(order.notes || '—')}</div>
-      <div class="order-print-section-title">Approvals</div>
-      <div class="order-print-grid">
-        ${field('Technical information confirmed', order.technicalConfirmed ? `Yes${order.technicalConfirmedOn ? ' — ' + fmtUtcDate(order.technicalConfirmedOn) : ''}` : 'No')}
-        ${field('Production approval (Colombia)', order.colombiaApproval ? `${order.colombiaApproval}${order.colombiaApproval === 'Approved' && order.colombiaApprovedOn ? ' — ' + fmtUtcDate(order.colombiaApprovedOn) : ''}` : '')}
-      </div>
-      <div class="order-print-section-title">Production tracking</div>
-      <div class="order-print-grid">
-        ${field('Status', order.productionStatus)}
-        ${field('Production start', order.orderedForProductionDate ? fmtUtcDate(order.orderedForProductionDate) : '')}
-        ${field('Expected ship date', order.expectedShipDate ? fmtUtcDate(order.expectedShipDate) : '')}
-        ${field('Shipped', order.shippedDate ? `${fmtUtcDate(order.shippedDate)}${order.carrier ? ' · ' + order.carrier : ''}${order.trackingNumber ? ' · ' + order.trackingNumber : ''}` : '')}
-        ${field('Delivered', order.deliveredDate ? fmtUtcDate(order.deliveredDate) : '')}
-        ${field('Installed (if applicable)', order.installedDate ? fmtUtcDate(order.installedDate) : '')}
-      </div>
     </div>`;
 }
 function printOrder() { requestAnimationFrame(() => window.print()); }
@@ -6212,7 +6183,6 @@ function exportOrdersXlsx() {
     'Floor-to-ceiling': o.floorToCeilingHeight, 'Ceiling type': o.ceilingType, 'Mounting': o.mountingType, 'Final height': o.desiredFinalHeight, 'Cable length': o.cableLength,
     'Driver location': o.driverLocation, 'Driver distance': o.driverDistance, 'Driver notes': o.driverNotes, 'Site notes': o.siteNotes,
     'Plans received': o.plansReceived ? 'Yes' : 'No', 'Photos received': o.photosReceived ? 'Yes' : 'No', 'Ceiling photos received': o.ceilingPhotosReceived ? 'Yes' : 'No', 'Render approved': o.renderApproved ? 'Yes' : 'No', 'Technical sheet signed': o.techSheetSigned ? 'Yes' : 'No',
-    'Technical confirmed': o.technicalConfirmed ? 'Yes' : 'No', 'Technical confirmed on': o.technicalConfirmedOn, 'Colombia approval': o.colombiaApproval, 'Approved on': o.colombiaApprovedOn, 'Payment received on': o.paymentReceivedOn,
     'Status': o.productionStatus, 'Production start': o.orderedForProductionDate, 'Expected ship': o.expectedShipDate, 'Shipped': o.shippedDate, 'Carrier': o.carrier, 'Tracking': o.trackingNumber, 'Delivered': o.deliveredDate, 'Installed': o.installedDate,
     'Special instructions': o.notes,
   }));
@@ -9407,7 +9377,7 @@ function renderOrdersSection(c, orders) {
           <button class="btn btn-primary" data-action="add-order" data-testid="btn-add-order">${svgIcon('plus')} Add order</button>
         </div>
         <div class="mt-4 divide-row">
-          ${orders.length === 0 ? `<div class="text-sm text-ash py-4">No production orders yet. An order carries the technical sheet: the piece, the site, the documentation and the production milestones.</div>` : orders.map(o => renderOrderRow(o, c)).join('')}
+          ${orders.length === 0 ? `<div class="text-sm text-ash py-4">No production orders yet. An order carries the technical sheet: the piece, the site, the documentation and special instructions. Track production from the status next to each order.</div>` : orders.map(o => renderOrderRow(o, c)).join('')}
         </div>
       </section>`;
 }
