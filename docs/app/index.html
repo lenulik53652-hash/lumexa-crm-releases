@@ -1381,7 +1381,7 @@
 
 const STORAGE_KEY = 'lumexa_crm_state_v2';
 const CLOUD_BASE_STORAGE_KEY = 'lumexa_crm_cloud_base_v1';
-const CRM_BUILD_BADGE = 'build 2026-12-07.1';
+const CRM_BUILD_BADGE = 'build 2026-12-07.2';
 /* ----------------- time zone -----------------
    Every day, week and month boundary and every displayed time follows the workspace time zone
    (Settings → Workspace), Miami by default, so the whole team sees one calendar wherever a
@@ -13239,6 +13239,10 @@ function openModal({ title, subtitle, fields, submitLabel = 'Save', onSubmit }) 
         <button type="submit" form="modal-form" class="btn btn-primary" data-testid="modal-submit">${esc(submitLabel)}</button>
       </div>
     </div>`;
+  // A submit handler may open the next dialog (import → owner → duplicate review). Only close
+  // the dialog this handler belongs to, never one that replaced it meanwhile.
+  const stamp = (openModal.seq = (openModal.seq || 0) + 1);
+  root.dataset.modalStamp = String(stamp);
   root.querySelectorAll('[data-modal-close]').forEach(el => el.addEventListener('click', closeModal));
   root.querySelectorAll('[data-action="open-duplicate"]').forEach(el => el.addEventListener('click', () => { const id = el.getAttribute('data-id'); closeModal(); openContactAnywhere(id); }));
   document.addEventListener('keydown', modalKeyHandler);
@@ -13249,7 +13253,7 @@ function openModal({ title, subtitle, fields, submitLabel = 'Save', onSubmit }) 
       values[inp.getAttribute('data-modal-field')] = inp.type === 'checkbox' ? inp.checked : inp.value;
     });
     const result = await onSubmit(values);
-    if (result !== false) closeModal();
+    if (result !== false && root.dataset.modalStamp === String(stamp)) closeModal();
   });
   const first = root.querySelector('[data-modal-field]');
   if (first) setTimeout(() => first.focus(), 30);
