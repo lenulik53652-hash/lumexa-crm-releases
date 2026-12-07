@@ -1381,7 +1381,7 @@
 
 const STORAGE_KEY = 'lumexa_crm_state_v2';
 const CLOUD_BASE_STORAGE_KEY = 'lumexa_crm_cloud_base_v1';
-const CRM_BUILD_BADGE = 'build 2026-12-02.1';
+const CRM_BUILD_BADGE = 'build 2026-12-07.1';
 /* ----------------- time zone -----------------
    Every day, week and month boundary and every displayed time follows the workspace time zone
    (Settings → Workspace), Miami by default, so the whole team sees one calendar wherever a
@@ -7801,7 +7801,7 @@ function renderWorkspaceSettings() {
           <button data-testid="btn-import-backup" data-action="import-backup" class="btn btn-ghost">${svgIcon('upload')} Import Backup</button>
           ${cloudMode() && canManageUsers() ? `<button data-testid="btn-import-missing" data-action="import-missing" class="btn btn-ghost" title="Adds leads, meetings, calls, estimates and more that this file has and the cloud does not. Changes nothing already here.">${svgIcon('upload')} Add what's missing from a backup</button>` : ''}
           ${cloudMode() && canEditTeam() ? `<button data-testid="btn-restore-owners" data-action="restore-owners" class="btn btn-ghost" title="Puts leads, sales and meetings back to the owner recorded in a web CRM backup">${svgIcon('users')} Restore lead owners from backup</button>` : ''}
-          <button data-testid="btn-import-xlsx" data-action="import-xlsx" class="btn btn-ghost">${svgIcon('sheet')} Import contacts (.xlsx)</button>
+          <button data-testid="btn-import-xlsx" data-action="import-xlsx" class="btn btn-ghost" title="Columns like name, email, phone, company, status, campaign. You choose who owns the leads; an Owner column with teammates' names assigns row by row">${svgIcon('sheet')} Import contacts (.xlsx)</button>
           <button data-testid="btn-import-contacts-json" data-action="import-contacts-json" class="btn btn-ghost" title="For migrating a full export from another CRM">${svgIcon('upload')} Import contacts (.json)</button>
           <button data-testid="btn-find-duplicates" data-action="find-duplicates" class="btn btn-ghost">${svgIcon('search')} Find duplicate leads</button>
           <button data-testid="btn-tidy-phones" data-action="tidy-phones" class="btn btn-ghost" title="Writes every phone number as (305) 555-0100 or +420 777 123 456; the digits never change">${svgIcon('phone')} Tidy phone numbers</button>
@@ -12466,6 +12466,60 @@ function importBackup() {
    meetings/sales/etc.) that a one-off migration script already built. Any string field valued
    exactly "PLACEHOLDER_OWNER_ID" is replaced with a teammate the owner picks at import time, so
    the transform script doesn't need to know real user ids in advance. Owner/boss only. */
+/* Import ownership. A teammate (manager or above) importing leads is asked who should own them:
+   a roster member, or the Owner column of the file when it names teammates. Everyone else owns
+   what they import. The chosen owner is written as the contact's ownerId plus an open
+   ownershipHistory period, exactly like a lead created by hand. */
+const IMPORT_OWNER_FILE = '__file__';
+const IMPORT_OWNER_KEEP = '__keep__';
+function resolveRosterUser(text) {
+  const needle = String(text || '').trim().toLowerCase();
+  if (!needle) return null;
+  const users = rosterUsers();
+  const exact = users.find(u => (u.email || '').toLowerCase() === needle || (u.name || '').trim().toLowerCase() === needle);
+  if (exact) return exact;
+  const byFirst = users.filter(u => (u.name || '').trim().toLowerCase().split(/\s+/)[0] === needle);
+  return byFirst.length === 1 ? byFirst[0] : null;
+}
+function importOwnerOptions({ count, fileMatches, allowKeep }) {
+  const opts = [];
+  if (fileMatches > 0) opts.push({ value: IMPORT_OWNER_FILE, label: `As written in the file's Owner column (${fileMatches} of ${count} matched)` });
+  if (allowKeep) opts.push({ value: IMPORT_OWNER_KEEP, label: 'Keep the owners already in the file' });
+  for (const u of rosterUsers()) opts.push({ value: u.id, label: `${u.name || u.email || 'Unnamed user'}${u.id === ui.currentUser?.id ? ' (you)' : ''}` });
+  return opts;
+}
+function askImportOwner({ count, fileName, fileMatches = 0, allowKeep = false, onPick }) {
+  if (!canManageUsers()) { onPick(ui.currentUser?.id || ''); return; }
+  const options = importOwnerOptions({ count, fileMatches, allowKeep });
+  const unmatched = fileMatches > 0 ? count - fileMatches : 0;
+  openModal({
+    title: `Who will own these ${count} lead${count === 1 ? '' : 's'}?`,
+    subtitle: `From ${fileName}. Every imported lead is assigned to the teammate you pick and shows up in their list and action stream.`,
+    fields: [
+      { key:'ownerId', label:'Assign to', type:'select', value: fileMatches > 0 ? IMPORT_OWNER_FILE : (ui.currentUser?.id || ''), options, help: fileMatches > 0 ? `Rows whose Owner column names a teammate go to that person${unmatched ? `; the other ${unmatched} go to you` : ''}. Pick a name instead to give everything to one person.` : 'Add an "Owner" column with teammates\' names or emails to the sheet to assign row by row.' },
+    ],
+    submitLabel: 'Import',
+    onSubmit: v => {
+      if (!v.ownerId) { toast('Choose a teammate.'); return false; }
+      onPick(v.ownerId);
+    },
+  });
+}
+function assignImportOwner(c, ownerId) {
+  if (!c || typeof c !== 'object') return c;
+  const from = localDateKey(c.createdAt ? new Date(c.createdAt) : new Date());
+  c.ownerId = ownerId || '';
+  c.ownershipHistory = ownerId ? [{ id: cryptoId(), userId: ownerId, from, to: null }] : [];
+  return c;
+}
+function applyImportOwnerChoice(contacts, choice, fileOwnerIds) {
+  const me = ui.currentUser?.id || '';
+  return contacts.map((c, i) => {
+    if (choice === IMPORT_OWNER_KEEP) return c;
+    if (choice === IMPORT_OWNER_FILE) return assignImportOwner(c, (fileOwnerIds && fileOwnerIds[i]) || me);
+    return assignImportOwner(c, choice);
+  });
+}
 function mergeImportedContactExtras(target, incoming) {
   for (const f of ['sales', 'meetings', 'calls']) {
     if (Array.isArray(incoming[f]) && incoming[f].length) target[f] = (target[f] || []).concat(incoming[f]);
@@ -12491,8 +12545,10 @@ function importContactsFromJson() {
       } catch (e) { alert('Could not read this file: ' + e.message); return; }
       const asText = JSON.stringify(raw);
       const needsOwner = asText.includes('PLACEHOLDER_OWNER_ID');
-      const finish = (ownerId) => {
-        const withOwner = (ownerId ? JSON.parse(asText.split('PLACEHOLDER_OWNER_ID').join(ownerId)) : raw).filter(c => c && typeof c === 'object');
+      const finish = (choice) => {
+        const ownerId = choice && choice !== IMPORT_OWNER_KEEP ? choice : (ui.currentUser?.id || '');
+        const parsed = (needsOwner ? JSON.parse(asText.split('PLACEHOLDER_OWNER_ID').join(ownerId)) : raw).filter(c => c && typeof c === 'object');
+        const withOwner = applyImportOwnerChoice(parsed, choice === IMPORT_OWNER_KEEP ? IMPORT_OWNER_KEEP : ownerId);
         for (const c of withOwner) { if (c.phone) c.phone = formatPhone(c.phone); if (c.email) c.email = String(c.email).trim(); }
         // A match (email, phone digits or name+company) never discards data: the matched lead
         // keeps everything and gains the file's notes, meetings, calls and any blank details.
@@ -12505,19 +12561,10 @@ function importContactsFromJson() {
           },
         });
       };
-      if (!needsOwner) { finish(null); return; }
-      openModal({
-        title: 'Who owns these contacts?',
-        subtitle: 'This import needs an owner assigned before it can be added to the CRM.',
-        fields: [
-          { key:'ownerId', label:'Assign to', type:'select', value: ui.currentUser?.id || '', options: rosterUsers().map(u => ({ value:u.id, label:u.name || u.email || 'Unnamed user' })) },
-        ],
-        submitLabel: 'Import',
-        onSubmit: v => {
-          if (!v.ownerId) { toast('Choose a teammate.'); return false; }
-          finish(v.ownerId);
-        },
-      });
+      const count = raw.filter(c => c && typeof c === 'object').length;
+      if (!count) { toast('No contacts in this file.'); return; }
+      const keepable = !needsOwner && raw.some(c => c && typeof c === 'object' && c.ownerId && rosterUser(c.ownerId));
+      askImportOwner({ count, fileName: f.name, allowKeep: keepable, onPick: finish });
     };
     reader.readAsText(f);
   };
@@ -12536,7 +12583,17 @@ function importXlsx() {
         const ws = wb.Sheets[wb.SheetNames[0]];
         const rows = XLSX.utils.sheet_to_json(ws, { defval: '' });
         if (rows.length === 0) { toast('No rows found.'); return; }
-        const mapped = rows.map(r => {
+        importMappedRows(mapXlsxRows(rows), f.name);
+      } catch(err) { alert('Could not import sheet: ' + err.message); }
+    };
+    reader.readAsArrayBuffer(f);
+  };
+  input.click();
+}
+/* Flat spreadsheet rows → Lumexa contacts. Returns [] when nothing usable. The optional Owner
+   column (owner / assigned to / sales rep) is resolved against the roster into fileOwnerId. */
+function mapXlsxRows(rows) {
+        return rows.map(r => {
           const lower = {};
           Object.keys(r).forEach(k => lower[k.toLowerCase().trim()] = r[k]);
           const pick = (...keys) => { for (const k of keys) if (lower[k] !== undefined && lower[k] !== '') return String(lower[k]).trim(); return ''; };
@@ -12552,7 +12609,9 @@ function importXlsx() {
           const rawLeadSource = pick('lead source','source','source type','acquisition source','advertisement','ad lead');
           const campaignName = pick('campaign name','campaign','advertisement campaign','ad campaign');
           const leadSource = campaignName || /(campaign|advert|facebook|instagram|meta|google.?ads?)/i.test(rawLeadSource) ? 'Campaign' : 'Regular';
+          const fileOwner = resolveRosterUser(pick('owner','assigned to','assigned','sales rep','rep','salesperson','owner email'));
           return {
+            fileOwnerId: fileOwner ? fileOwner.id : '',
             id: cryptoId(),
             brand: activeBrand(),
             name: pick('name','full name','contact','contact name'),
@@ -12580,20 +12639,26 @@ function importXlsx() {
             createdAt: new Date().toISOString(),
           };
         }).filter(c => c.name || c.email || c.phone);
-        if (mapped.length === 0) { toast('No usable rows. Expected columns like name/email/phone/company/status.'); return; }
-        reviewImportDuplicates({
-          incoming: mapped, title: `Import ${mapped.length} lead${mapped.length === 1 ? '' : 's'} from ${f.name}`,
-          apply: (toAdd, merged, flagged) => {
-            state.contacts = toAdd.concat(state.contacts);
-            saveState(); renderAll();
-            toast(`Imported ${toAdd.length} lead${toAdd.length === 1 ? '' : 's'}${merged ? `, completed ${merged} existing` : (flagged && toAdd.length < mapped.length ? `, skipped ${mapped.length - toAdd.length} duplicate${mapped.length - toAdd.length === 1 ? '' : 's'}` : '')}.`);
-          },
-        });
-      } catch(err) { alert('Could not import sheet: ' + err.message); }
-    };
-    reader.readAsArrayBuffer(f);
-  };
-  input.click();
+}
+function importMappedRows(mapped, fileName) {
+  if (mapped.length === 0) { toast('No usable rows. Expected columns like name/email/phone/company/status.'); return; }
+  const fileOwnerIds = mapped.map(c => c.fileOwnerId || '');
+  const fileMatches = fileOwnerIds.filter(Boolean).length;
+  askImportOwner({
+    count: mapped.length, fileName, fileMatches,
+    onPick: (choice) => {
+      const owned = applyImportOwnerChoice(mapped, choice, fileOwnerIds).map(c => { const { fileOwnerId, ...rest } = c; return rest; });
+      reviewImportDuplicates({
+        incoming: owned, title: `Import ${owned.length} lead${owned.length === 1 ? '' : 's'} from ${fileName}`,
+        apply: (toAdd, merged, flagged) => {
+          state.contacts = toAdd.concat(state.contacts);
+          saveState(); renderAll();
+          const names = [...new Set(toAdd.map(c => userName(currentOwnerId(c)).replace(' (you)', '')))].filter(Boolean);
+          toast(`Imported ${toAdd.length} lead${toAdd.length === 1 ? '' : 's'}${names.length ? ` for ${names.length <= 3 ? names.join(', ') : names.length + ' teammates'}` : ''}${merged ? `, completed ${merged} existing` : (flagged && toAdd.length < owned.length ? `, skipped ${owned.length - toAdd.length} duplicate${owned.length - toAdd.length === 1 ? '' : 's'}` : '')}.`);
+        },
+      });
+    },
+  });
 }
 
 /* ----------------- xlsx exports ----------------- */
