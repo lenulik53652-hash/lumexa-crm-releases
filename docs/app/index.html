@@ -1163,6 +1163,23 @@
     .pay-component input { margin-top:3px; }
     .pay-component strong { display:block; font-size:13px; }
     .pay-component small { display:block; font-size:11.5px; color:var(--crm-ash); margin-top:1px; }
+    .pay-rules { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:10px; }
+    .pay-rule { border:1px solid var(--crm-line); border-radius:12px; padding:12px 14px; background:var(--crm-surface); }
+    .pay-rule.on { border-color:var(--crm-accent); background:var(--crm-accent-soft); }
+    .pay-rule > label { display:flex; gap:10px; align-items:flex-start; cursor:pointer; }
+    .pay-rule > label input { margin-top:3px; }
+    .pay-rule strong { display:block; font-size:13px; }
+    .pay-rule small { display:block; font-size:11.5px; color:var(--crm-ash); margin-top:1px; }
+    .pay-rule-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:8px; margin-top:10px; }
+    .pay-rule-fields .label { margin-bottom:3px; }
+    .pay-rule-fields .input, .pay-rule-fields .select { padding:7px 9px; }
+    .pay-tier-row { display:grid; grid-template-columns:1fr 1fr auto; gap:8px; align-items:end; }
+    .pay-plain { margin:0; padding-left:18px; font-size:13px; line-height:1.55; }
+    .pay-plain li + li { margin-top:2px; }
+    .pay-group-title { font-size:10px; letter-spacing:.2em; text-transform:uppercase; color:var(--crm-ash); margin:14px 0 6px; }
+    .pay-condition { display:flex; gap:10px; align-items:flex-start; font-size:13px; padding:6px 0; border-top:1px solid var(--crm-line); }
+    .pay-condition:first-child { border-top:0; }
+    .pay-condition .ok { color:#2f7d4f; } .pay-condition .bad { color:var(--crm-ember); } .pay-condition .manual { color:var(--crm-ash); }
     .filters-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; margin-top:12px; }
     .btn.filters-on { border-color:var(--crm-accent); box-shadow:0 0 0 3px var(--crm-accent-soft); }
     @media (max-width:640px) { .lead-row { grid-template-columns:auto minmax(0,1fr); } .lead-row .avatar, .lead-meta, .lead-row .row-quick { display:none; } }
@@ -1381,7 +1398,7 @@
 
 const STORAGE_KEY = 'lumexa_crm_state_v2';
 const CLOUD_BASE_STORAGE_KEY = 'lumexa_crm_cloud_base_v1';
-const CRM_BUILD_BADGE = 'build 2026-12-07.2';
+const CRM_BUILD_BADGE = 'build 2026-12-27.1';
 /* ----------------- time zone -----------------
    Every day, week and month boundary and every displayed time follows the workspace time zone
    (Settings → Workspace), Miami by default, so the whole team sees one calendar wherever a
@@ -2298,6 +2315,19 @@ function salePaidAmount(s) { return round2(salePayments(s).reduce((sum, p) => su
 function saleOutstanding(s) { return Math.max(0, round2(saleGrandTotal(s) - salePaidAmount(s))); }
 function saleIsSold(s) { return s?.status === 'paid' || s?.status === 'partial'; }   // client committed with money down
 function saleFirstPaidOn(s) { const dates = salePayments(s).map(p => p.date || '').filter(Boolean).sort(); return dates[0] || ''; }
+/* Who handled a sale (commission credit) and who arranged the meeting it came from. The
+   handler is the existing credit (createdByUserId). The arranger is stored on the sale when the
+   Owner sets it; otherwise it is whoever booked the contact's latest meeting on or before the
+   estimate date. '' means nobody / not applicable. */
+function saleHandledBy(s) { return (s && (s.createdByUserId || s.ownerId)) || ''; }
+function saleArrangedBy(c, s) {
+  if (!s) return '';
+  if (typeof s.arrangedByUserId === 'string') return s.arrangedByUserId;
+  const cutoff = String(s.date || '').slice(0, 10) || '9999-12-31';
+  const booked = (c && Array.isArray(c.meetings) ? c.meetings : []).filter(m => m && m.createdByUserId && localDateKey(m.scheduledOn || m.createdAt) && localDateKey(m.scheduledOn || m.createdAt) <= cutoff)
+    .sort((a, b) => String(localDateKey(b.scheduledOn || b.createdAt)).localeCompare(String(localDateKey(a.scheduledOn || a.createdAt))));
+  return booked.length ? booked[0].createdByUserId : '';
+}
 function paymentCommissionAmount(s, p, fallbackRate) {
   if (p.commissionAmount !== undefined && p.commissionAmount !== null) return Number(p.commissionAmount || 0);
   const rate = (p.commissionRate ?? s.commissionRate ?? fallbackRate) || 0;
@@ -2676,19 +2706,98 @@ function payoutPlanType(planType) { return PAYOUT_PLAN_TYPES[planType] ? planTyp
 /* A pay plan is any mix of these components (each switched on or off per person), plus any
    number of extra bonuses. Older plans saved with a fixed "plan type" map onto the same switches. */
 const PAY_COMPONENTS = {
-  fixed:       { label:'Fixed pay',           copy:'A set amount per month; shorter cycles get their share.', fields:['basePay'] },
-  perMeeting:  { label:'Per meeting booked',  copy:'An amount for every meeting booked in the period.',        fields:['perMeeting'] },
-  weeklyBonus: { label:'Weekly bonus',        copy:'A bonus for each week with at least N bookings.',          fields:['weeklyBonus','weeklyThreshold'] },
-  commission:  { label:'Commission',          copy:'A percentage of this person’s paid sales.',                fields:['commissionRate'] },
+  fixed:         { group:'base',     label:'Fixed pay',                      copy:'A set amount per month; shorter cycles get their share.', fields:['basePay'] },
+  perMeeting:    { group:'activity', label:'Per meeting',                    copy:'An amount for every meeting booked, or for every meeting held (marked done).', fields:['perMeeting','meetingBasis'] },
+  meetingTiers:  { group:'activity', label:'Meeting bonus tiers',            copy:'A bonus when the period reaches N meetings; only the highest tier reached is paid.', fields:['meetingTiers'] },
+  weeklyBonus:   { group:'activity', label:'Weekly booking bonus',           copy:'A bonus for each week with at least N meetings booked.', fields:['weeklyBonus','weeklyThreshold'] },
+  contactTarget: { group:'activity', label:'Unique-contacts target',         copy:'A bonus for reaching N different people or companies contacted in a calendar week (Mon–Sun).', fields:['contactTarget'] },
+  conversations: { group:'activity', label:'Qualified conversations',        copy:'An amount for every conversation marked valuable, each person once per period, up to a cap.', fields:['conversations'] },
+  commission:    { group:'sales',    label:'Commission on sales handled',    copy:'A percentage of the sale value (product only) on sales credited to this person, paid as each client payment lands.', fields:['commissionRate'] },
+  arrangedSale:  { group:'sales',    label:'Sale from a meeting they arranged', copy:'A flat amount per sale that came from a meeting this person booked but someone else handled, paid in proportion to each client payment.', fields:['arrangedSale'] },
+};
+const PAY_COMPONENT_GROUPS = { base:'Fixed', activity:'Activity', sales:'Sales' };
+/* Variable pay that depends on the plan's conditions (A.3 of the 2027 contractor agreement):
+   everything except fixed pay and the per-meeting fee. Sales overrides belong to managers and
+   are never withheld. */
+const PAY_CONDITIONAL_PARTS = ['tierBonus', 'bonus', 'contactBonus', 'conversationsPay', 'commission', 'arrangedPay', 'extrasTotal'];
+const DEFAULT_PAY_CONDITIONS = [
+  'Every lead tagged Hot was contacted at least once every 7 days.',
+  'Every designer or architect who asked about pricing or an estimate was forwarded to the Head of Sales within one business day.',
+  'The "Review of the week" section of each weekly report was completed.',
+];
+/* The 2027 independent-contractor plan (Annex A), ready to apply with one click. */
+const PAY_PLAN_TEMPLATES = {
+  contractor2027: {
+    label: '2027 contractor plan (Annex A)',
+    copy: '$15 per meeting held · meeting bonus $75 / $150 / $250 at 6, 8 and 10 meetings · $100 contact target (200+ unique contacts every week) · $3 per qualified conversation up to $150 · $40 per sale from a meeting arranged · 3% on sales handled · conditions apply.',
+    plan: {
+      components: { fixed:false, perMeeting:true, meetingTiers:true, weeklyBonus:false, contactTarget:true, conversations:true, commission:true, arrangedSale:true },
+      perMeeting: 15, meetingBasis: 'held',
+      meetingTiers: [{ min:6, amount:75 }, { min:8, amount:150 }, { min:10, amount:250 }],
+      contactTarget: { target:200, amount:100, mode:'period' },
+      conversations: { amount:3, cap:150 },
+      commissionRate: 0.03,
+      arrangedSale: { amount:40 },
+      conditions: { enabled:true, items: DEFAULT_PAY_CONDITIONS.slice() },
+      extras: [],
+    },
+  },
 };
 const EXTRA_BONUS_TRIGGERS = { period:'Every payout period', meeting:'Per meeting booked', payment:'Per sale payment received' };
 function planComponents(plan) {
   const raw = plan && plan.components && typeof plan.components === 'object' ? plan.components : null;
-  if (raw) return { fixed: !!raw.fixed, perMeeting: !!raw.perMeeting, weeklyBonus: !!raw.weeklyBonus, commission: !!raw.commission };
+  const out = {};
+  for (const k of Object.keys(PAY_COMPONENTS)) out[k] = false;
+  if (raw) { for (const k of Object.keys(PAY_COMPONENTS)) out[k] = !!raw[k]; return out; }
   const t = plan ? plan.planType : '';
-  if (t === 'fixed') return { fixed:true, perMeeting:false, weeklyBonus:false, commission:false };
-  if (t === 'commission') return { fixed:false, perMeeting:false, weeklyBonus:false, commission:true };
-  return { fixed:true, perMeeting:true, weeklyBonus:true, commission:true };
+  if (t === 'fixed') return { ...out, fixed:true };
+  if (t === 'commission') return { ...out, commission:true };
+  return { ...out, fixed:true, perMeeting:true, weeklyBonus:true, commission:true };
+}
+function normalizeComponents(raw) { const out = {}; for (const k of Object.keys(PAY_COMPONENTS)) out[k] = !!(raw && raw[k]); return out; }
+function planMeetingBasis(plan) { return plan && plan.meetingBasis === 'held' ? 'held' : 'booked'; }
+function planMeetingTiers(plan) {
+  return (Array.isArray(plan && plan.meetingTiers) ? plan.meetingTiers : []).filter(t => t && typeof t === 'object')
+    .map(t => ({ min: Math.max(1, Math.round(Number(t.min || 0))), amount: Math.max(0, Number(t.amount || 0)) }))
+    .filter(t => t.amount > 0).sort((a, b) => a.min - b.min);
+}
+function planContactTarget(plan) {
+  const raw = plan && plan.contactTarget && typeof plan.contactTarget === 'object' ? plan.contactTarget : {};
+  return { target: Math.max(1, Math.round(Number(raw.target || 200))), amount: Math.max(0, Number(raw.amount || 0)), mode: raw.mode === 'week' ? 'week' : 'period' };
+}
+function planConversations(plan) {
+  const raw = plan && plan.conversations && typeof plan.conversations === 'object' ? plan.conversations : {};
+  return { amount: Math.max(0, Number(raw.amount || 0)), cap: Math.max(0, Number(raw.cap || 0)) };
+}
+function planArrangedSale(plan) {
+  const raw = plan && plan.arrangedSale && typeof plan.arrangedSale === 'object' ? plan.arrangedSale : {};
+  return { amount: Math.max(0, Number(raw.amount || 0)) };
+}
+function planConditions(plan) {
+  const raw = plan && plan.conditions && typeof plan.conditions === 'object' ? plan.conditions : {};
+  const items = (Array.isArray(raw.items) ? raw.items : []).map(x => String(x || '').trim()).filter(Boolean);
+  return { enabled: !!raw.enabled && items.length > 0, items };
+}
+function planReviews(plan) { return plan && plan.reviews && typeof plan.reviews === 'object' ? plan.reviews : {}; }
+function planTemplate(key) { return PAY_PLAN_TEMPLATES[key] || null; }
+/* The plan in plain words — one sentence per rule, for the editor, the Payouts page and the statement. */
+function planSentences(plan) {
+  const comps = planComponents(plan);
+  const out = [];
+  if (comps.fixed) out.push(`${fmtMoney(plan.basePay)} fixed pay per month${payoutCycleDays(plan) ? ', prorated to each period' : (plan.payoutCycle === 'semimonthly' ? ', half each period' : '')}.`);
+  if (comps.perMeeting) out.push(`${fmtMoney(plan.perMeeting)} for every meeting ${planMeetingBasis(plan) === 'held' ? 'held (marked done)' : 'booked'}.`);
+  if (comps.meetingTiers) { const tiers = planMeetingTiers(plan); if (tiers.length) out.push(`Meeting bonus: ${tiers.map(t => `${fmtMoney(t.amount)} at ${t.min}+`).join(', ')} meetings ${planMeetingBasis(plan) === 'held' ? 'held' : 'booked'} in the period; only the highest tier reached is paid.`); }
+  if (comps.weeklyBonus) out.push(`${fmtMoney(plan.weeklyBonus)} for each week with at least ${plan.weeklyThreshold} meeting${Number(plan.weeklyThreshold) === 1 ? '' : 's'} booked.`);
+  if (comps.contactTarget) { const ct = planContactTarget(plan); out.push(ct.mode === 'week' ? `${fmtMoney(ct.amount)} for each calendar week with ${ct.target}+ unique contacts.` : `${fmtMoney(ct.amount)} when every calendar week ending in the period has ${ct.target}+ unique contacts.`); }
+  if (comps.conversations) { const cv = planConversations(plan); out.push(`${fmtMoney(cv.amount)} per qualified conversation (marked valuable; each person once per period)${cv.cap ? `, up to ${fmtMoney(cv.cap)} per period` : ''}.`); }
+  if (comps.commission) out.push(`${(Number(plan.commissionRate || 0) * 100).toFixed(1).replace(/\.0$/, '')}% of the sale value on sales this person handled, paid as each client payment comes in.`);
+  if (comps.arrangedSale) out.push(`${fmtMoney(planArrangedSale(plan).amount)} per sale that came from a meeting this person arranged but someone else handled, in proportion to each payment.`);
+  for (const x of planExtras(plan)) out.push(`${fmtMoney(x.amount)} bonus — ${x.label}, ${x.trigger === 'period' ? 'every payout period' : (x.trigger === 'meeting' ? 'per meeting booked' : 'per sale payment received')}.`);
+  for (const ov of (Array.isArray(plan && plan.overrides) ? plan.overrides : [])) if (ov && ov.fromUserId) out.push(`${(Number(ov.rate || 0) * 100).toFixed(1).replace(/\.0$/, '')}% override on ${userName(ov.fromUserId).replace(' (you)', '')}'s paid sales.`);
+  const cond = planConditions(plan);
+  if (cond.enabled) out.push(`Fixed pay and the per-meeting fee are always paid; everything else only if the period's conditions are met.`);
+  if (!out.length) out.push('No pay components yet.');
+  return out;
 }
 function planExtras(plan) {
   return (Array.isArray(plan && plan.extras) ? plan.extras : []).filter(x => x && typeof x === 'object')
@@ -2697,10 +2806,7 @@ function planExtras(plan) {
 function planDefFor(plan) {
   const comps = planComponents(plan);
   const fields = [];
-  if (comps.fixed) fields.push('basePay');
-  if (comps.perMeeting) fields.push('perMeeting');
-  if (comps.weeklyBonus) fields.push('weeklyBonus', 'weeklyThreshold');
-  if (comps.commission) fields.push('commissionRate');
+  for (const [k, def] of Object.entries(PAY_COMPONENTS)) if (comps[k]) fields.push(...def.fields);
   return { label: planSummaryLabel(plan), fields };
 }
 function extrasKbdHtml(plan) {
@@ -2715,11 +2821,24 @@ function planSummaryLabel(plan) {
 }
 function computePlanParts(plan, ctx) {
   const comps = planComponents(plan);
+  const tiers = planMeetingTiers(plan);
+  const tier = comps.meetingTiers ? tiers.filter(t => ctx.meetingsCount >= t.min).pop() || null : null;
+  const ct = planContactTarget(plan);
+  const weeks = ctx.contactWeeks || [];
+  const hits = weeks.filter(w => w.hit).length;
+  const contactBonus = comps.contactTarget ? (ct.mode === 'week' ? hits * ct.amount : (weeks.length && hits === weeks.length ? ct.amount : 0)) : 0;
+  const cv = planConversations(plan);
+  const rawConversations = comps.conversations ? (ctx.conversationsCount || 0) * cv.amount : 0;
+  const conversationsPay = comps.conversations ? (cv.cap > 0 ? Math.min(rawConversations, cv.cap) : rawConversations) : 0;
   return {
     base: comps.fixed ? Number(plan.basePay || 0) : 0,
     meetingsPay: comps.perMeeting ? ctx.meetingsCount * Number(plan.perMeeting || 0) : 0,
+    tierBonus: tier ? tier.amount : 0, tier,
     bonus: comps.weeklyBonus ? ctx.qualifyingWeeks * Number(plan.weeklyBonus || 0) : 0,
+    contactBonus, contactHits: hits,
+    conversationsPay: round2(conversationsPay), conversationsCapped: cv.cap > 0 && rawConversations > cv.cap,
     commission: comps.commission ? ctx.commissionTotal : 0,
+    arrangedPay: comps.arrangedSale ? round2(ctx.arrangedTotal || 0) : 0,
   };
 }
 /* Payout cycle: how often this person is paid out. Monthly is the calendar month (paid on the 1st
@@ -2766,7 +2885,7 @@ function payoutCycleLabel(plan) {
   if (plan.payoutCycle === 'biweekly') return 'every two weeks';
   return `every ${days} days`;
 }
-const DEFAULT_PAY_PLAN = { planType:'fixed_commission_bonus', basePay:0, perMeeting:0, weeklyBonus:0, weeklyThreshold:1, commissionRate:0, payoutCycle:'monthly', payoutCycleDays:14, payoutCycleAnchor:'', effectiveFrom:'', overrides:[] };
+const DEFAULT_PAY_PLAN = { planType:'fixed_commission_bonus', basePay:0, perMeeting:0, meetingBasis:'booked', meetingTiers:[], weeklyBonus:0, weeklyThreshold:1, contactTarget:{ target:200, amount:0, mode:'period' }, conversations:{ amount:0, cap:0 }, commissionRate:0, arrangedSale:{ amount:0 }, conditions:{ enabled:false, items:[] }, reviews:{}, payoutCycle:'monthly', payoutCycleDays:14, payoutCycleAnchor:'', effectiveFrom:'', overrides:[] };
 /* Always returns a complete plan object (falls back to zeroed defaults so the UI never crashes on an unconfigured teammate). */
 function payPlanFor(userId) {
   const plan = state.payPlans?.[userId];
@@ -3034,8 +3153,15 @@ function mergeWithDefaults(incoming) {
     if (!plan || typeof plan !== 'object') { delete merged.payPlans[userId]; continue; }
     merged.payPlans[userId] = {
       planType: PAYOUT_PLAN_TYPES[plan.planType] ? plan.planType : 'custom',
-      components: plan.components && typeof plan.components === 'object' ? { fixed: !!plan.components.fixed, perMeeting: !!plan.components.perMeeting, weeklyBonus: !!plan.components.weeklyBonus, commission: !!plan.components.commission } : null,
+      components: plan.components && typeof plan.components === 'object' ? normalizeComponents(plan.components) : null,
       extras: Array.isArray(plan.extras) ? plan.extras.filter(x => x && typeof x === 'object').map(x => ({ ...x })) : [],
+      meetingBasis: planMeetingBasis(plan),
+      meetingTiers: planMeetingTiers(plan),
+      contactTarget: planContactTarget(plan),
+      conversations: planConversations(plan),
+      arrangedSale: planArrangedSale(plan),
+      conditions: planConditions(plan),
+      reviews: Object.fromEntries(Object.entries(planReviews(plan)).filter(([, r]) => r && typeof r === 'object').map(([k, r]) => [k, { conditions: ['met','not_met'].includes(r.conditions) ? r.conditions : 'auto', note: typeof r.note === 'string' ? r.note : '' }])),
       basePay: Number(plan.basePay || 0),
       perMeeting: Number(plan.perMeeting || 0),
       weeklyBonus: Number(plan.weeklyBonus || 0),
@@ -5290,7 +5416,7 @@ function allSales() {
   const out = [];
   for (const c of state.contacts) {
     for (const s of (c.sales || [])) {
-      out.push({ ...s, contactId: c.id, contactName: c.name, contactBrand: c.brand || 'lumexa', ownerId: s.ownerId || ownerIdAtDate(c, s.paidOn || s.date || '') });
+      out.push({ ...s, contactId: c.id, contactName: c.name, contactBrand: c.brand || 'lumexa', ownerId: s.ownerId || ownerIdAtDate(c, s.paidOn || s.date || ''), arrangedBy: saleArrangedBy(c, s) });
     }
   }
   _allSalesCache = { src: state.contacts, result: out };
@@ -5348,6 +5474,16 @@ function computePayout(mKey, userIdOverride) {
     const created = m.createdAt || m.scheduledOn;
     return created && inPeriod(created) && m.createdByUserId === userId && withinWindow(created);
   });
+  // Meetings held: booked by this person, marked done, counted on the day they took place.
+  const meetingsHeld = allMeetings().filter(m => m.createdByUserId === userId && meetingOutcome(m) === 'completed' && m.scheduledOn && inPeriod(m.scheduledOn) && withinWindow(m.scheduledOn));
+  const meetingBasis = planMeetingBasis(plan);
+  const countedMeetings = meetingBasis === 'held' ? meetingsHeld : meetings;
+  const comps = planComponents(plan);
+  // Unique contacts per calendar week (Mon–Sun) ending in the period, and qualified conversations
+  // (marked valuable, each person once per period). Both follow the reports' attribution: the
+  // lead's owner at the time of the touch.
+  const contactWeeks = (comps.contactTarget || planConditions(plan).enabled) ? payoutContactWeeks(period, userId, startDate, planContactTarget(plan).target) : [];
+  const conversations = comps.conversations ? payoutConversations(period, userId, startDate) : [];
   // Commission accrues per payment, in the month each payment lands: a 50% deposit in September
   // earns half the commission in September; the balance earns the rest when it is paid.
   const sales = salePaymentRows(allSales().filter(s => s.createdByUserId === userId))
@@ -5364,11 +5500,18 @@ function computePayout(mKey, userIdOverride) {
 
   const salesTotal = round2(sales.reduce((acc, r) => acc + Number(r.paymentAmount || 0), 0));
   const commission = round2(sales.reduce((acc, r) => acc + paymentCommissionAmount(r, r.payment, commissionRate), 0));
+  // Sales from a meeting this person arranged, handled by someone else: a flat amount per sale,
+  // released in proportion to each client payment (a 50% deposit releases half).
+  const arrangedUnit = planArrangedSale(plan).amount;
+  const arrangedSales = comps.arrangedSale ? salePaymentRows(allSales().filter(s => s.arrangedBy === userId && saleHandledBy(s) !== userId))
+    .filter(r => inPeriod(r.paymentDate) && withinWindow(r.paymentDate))
+    .map(r => ({ ...r, arrangedAmount: round2(arrangedUnit * Number(r.paymentPercent || 0) / 100) })) : [];
+  const arrangedTotal = round2(arrangedSales.reduce((acc, r) => acc + r.arrangedAmount, 0));
   // Fixed pay is entered per month; a fixed-length cycle gets its proportional share.
   const planForPeriod = period.cycle === 'monthly' ? plan
     : (period.cycle === 'semimonthly' ? { ...plan, basePay: round2(Number(plan.basePay || 0) / 2) }
     : { ...plan, basePay: round2(Number(plan.basePay || 0) * period.days / 30.4375) });
-  const parts = computePlanParts(planForPeriod, { meetingsCount: meetings.length, qualifyingWeeks, salesTotal, commissionTotal: commission });
+  const parts = computePlanParts(planForPeriod, { meetingsCount: countedMeetings.length, qualifyingWeeks, salesTotal, commissionTotal: commission, contactWeeks, conversationsCount: conversations.filter(x => !x.excluded).length, arrangedTotal });
   // Extra bonuses: a named amount per period, per meeting booked, or per sale payment received.
   const extrasBreakdown = planExtras(plan).map(x => {
     const count = x.trigger === 'meeting' ? meetings.length : (x.trigger === 'payment' ? sales.length : 1);
@@ -5393,24 +5536,128 @@ function computePayout(mKey, userIdOverride) {
     overrideBreakdown.push({ fromUserId: ov.fromUserId, rate: Number(ov.rate || 0), salesTotal: fromSalesTotal, amount, sales: overrideSales });
   }
 
-  const total = parts.base + parts.meetingsPay + parts.bonus + parts.commission + overrideTotal + extrasTotal;
+  // Conditions (if the plan has them): the CRM checks Hot-lead follow-up and weekly reviews;
+  // the Owner confirms or overrides per period. When not met, the conditional parts are withheld.
+  const conditionsStatus = payoutConditions(plan, period, userId, contactWeeks);
+  const conditionalSum = round2(parts.tierBonus + parts.bonus + parts.contactBonus + parts.conversationsPay + parts.commission + parts.arrangedPay + extrasTotal);
+  const withheld = conditionsStatus.enabled && !conditionsStatus.met ? conditionalSum : 0;
+  const total = round2(parts.base + parts.meetingsPay + parts.tierBonus + parts.bonus + parts.contactBonus + parts.conversationsPay + parts.commission + parts.arrangedPay + overrideTotal + extrasTotal - withheld);
 
   return {
     mKey: period.key,
     label: period.label,
     period,
     userId, plan, planType,
-    meetingsCount: meetings.length,
+    meetingBasis,
+    meetingsCount: countedMeetings.length,
+    meetingsBookedCount: meetings.length, meetingsHeldCount: meetingsHeld.length,
     meetingsList: meetings,  // includes contactName, scheduledOn, createdAt, agenda
+    meetingsHeldList: meetingsHeld,
     salesList: sales,  // includes contactName, description, amount, paidOn, commissionRate/Amount
+    arrangedList: arrangedSales, arrangedUnit,
+    contactWeeks, contactTarget: planContactTarget(plan),
+    conversations, conversationsCount: conversations.filter(x => !x.excluded).length, conversationsPlan: planConversations(plan),
     qualifyingWeeks,
     salesTotal,
     meetingRate: Number(plan.perMeeting || 0), weeklyBonus: Number(plan.weeklyBonus || 0), commissionRate,
-    base: parts.base, meetingsPay: parts.meetingsPay, bonus: parts.bonus, commission: parts.commission,
-    overrideTotal, overrideBreakdown, extrasTotal, extrasBreakdown, components: planComponents(plan),
+    base: parts.base, meetingsPay: parts.meetingsPay, tierBonus: parts.tierBonus, tier: parts.tier, bonus: parts.bonus,
+    contactBonus: parts.contactBonus, contactHits: parts.contactHits, conversationsPay: parts.conversationsPay, conversationsCapped: parts.conversationsCapped,
+    commission: parts.commission, arrangedPay: parts.arrangedPay,
+    overrideTotal, overrideBreakdown, extrasTotal, extrasBreakdown, components: comps,
+    conditions: conditionsStatus, withheld,
     total,
     paidOn: period.paidOn,
   };
+}
+/* Calendar weeks (Mon–Sun) whose last day falls inside the period, with the unique leads this
+   person reached out to in each (any channel; a lead reached twice counts once). */
+function payoutContactWeeks(period, userId, startDate, target) {
+  const weeks = [];
+  let start = weekKey(dayStart(period.start));
+  while (start <= period.end) {
+    const end = shiftDateKey(start, 6);
+    if (end >= period.start && end <= period.end) weeks.push({ start, end, contacts: new Set(), count: 0, hit: false });
+    start = shiftDateKey(start, 7);
+  }
+  if (!weeks.length) return [];
+  for (const c of (state.contacts || [])) {
+    for (const log of (c.calls || [])) {
+      if (!log || log.direction === 'incoming' || (log.channel || 'call') === 'note') continue;
+      const day = localDateKey(log.timestamp);
+      if (!day || (startDate && day < startDate)) continue;
+      const wk = weeks.find(w => day >= w.start && day <= w.end);
+      if (!wk) continue;
+      if (ownerIdAtDate(c, day) !== userId) continue;
+      wk.contacts.add(c.id);
+    }
+  }
+  const need = Math.max(1, Math.round(Number(target || 0))) || 1;
+  return weeks.map(w => ({ start: w.start, end: w.end, count: w.contacts.size, hit: w.contacts.size >= need, future: w.end > localDateKey(new Date()) }));
+}
+/* Qualified conversations in the period: touches marked valuable, one per lead. */
+function payoutConversations(period, userId, startDate) {
+  const seen = new Map();
+  for (const c of (state.contacts || [])) {
+    for (const log of (c.calls || [])) {
+      if (!isValuableConversation(log)) continue;
+      const day = localDateKey(log.timestamp);
+      if (!day || day < period.start || day > period.end || (startDate && day < startDate)) continue;
+      if (ownerIdAtDate(c, day) !== userId) continue;
+      const prev = seen.get(c.id);
+      if (!prev || day < prev.day) seen.set(c.id, { contactId: c.id, contactName: c.name, day, channel: log.channel || 'call', notes: log.notes || '', excluded: '' });
+    }
+  }
+  return [...seen.values()].sort((a, b) => a.day.localeCompare(b.day));
+}
+/* Hot-lead follow-up: every lead that is Hot at the end of the period must have been reached
+   at least every 7 days from the later of the period start and the day it became Hot. Days in
+   the future are not judged. */
+function payoutHotLeadGaps(period, userId) {
+  const today = localDateKey(new Date());
+  const judgeUntil = period.end < today ? period.end : today;
+  const out = [];
+  if (judgeUntil < period.start) return out;
+  for (const c of (state.contacts || [])) {
+    if (ownerIdAtDate(c, judgeUntil) !== userId) continue;
+    if (statusAtIso(c, `${judgeUntil}T23:59:59`) !== 'Hot') continue;
+    const hist = (c.statusHistory || []).filter(h => h && h.status === 'Hot' && (h.changedAt || '') <= `${judgeUntil}T23:59:59`);
+    const hotFrom = hist.length ? localDateKey(hist[hist.length - 1].changedAt) : localDateKey(c.createdAt);
+    const windowStart = [period.start, hotFrom || period.start].sort().pop();
+    const touches = (c.calls || []).filter(l => l && l.direction !== 'incoming' && (l.channel || 'call') !== 'note').map(l => localDateKey(l.timestamp)).filter(Boolean).sort();
+    let anchor = [windowStart, ...touches.filter(d => d <= windowStart)].sort().pop();
+    let gap = 0;
+    for (const d of touches.filter(d => d > windowStart && d <= judgeUntil)) { gap = Math.max(gap, dateKeyDiff(anchor, d)); anchor = d; }
+    gap = Math.max(gap, dateKeyDiff(anchor, judgeUntil));
+    if (gap > 7) out.push({ contactId: c.id, contactName: c.name, gap, lastTouch: anchor === windowStart && !touches.some(d => d <= windowStart) ? '' : anchor });
+  }
+  return out.sort((a, b) => b.gap - a.gap);
+}
+/* Weekly reports whose "Review of the week" is complete, for the weeks ending in the period. */
+function payoutWeeklyReviews(period, userId, contactWeeks) {
+  const today = localDateKey(new Date());
+  return (contactWeeks || []).filter(w => w.end <= today).map(w => {
+    const rec = state.weeklyReports && state.weeklyReports[w.start];
+    const report = rec && typeof rec === 'object' ? (rec[userId] && typeof rec[userId] === 'object' ? rec[userId] : (Object.prototype.hasOwnProperty.call(rec, 'learned') ? rec : null)) : null;
+    const done = !!report && ['learned', 'blockers', 'nextPriorities'].every(k => String(report[k] || '').trim());
+    return { start: w.start, end: w.end, done };
+  });
+}
+function payoutConditions(plan, period, userId, contactWeeks) {
+  const cond = planConditions(plan);
+  if (!cond.enabled) return { enabled: false, met: true, decision: 'auto', note: '', items: [], hotGaps: [], weeklyReviews: [] };
+  const hotGaps = payoutHotLeadGaps(period, userId);
+  const weeklyReviews = payoutWeeklyReviews(period, userId, contactWeeks && contactWeeks.length ? contactWeeks : payoutContactWeeks(period, userId, '', 1));
+  const items = cond.items.map(text => {
+    const lower = text.toLowerCase();
+    if (/\bhot\b/.test(lower)) return { text, auto: true, ok: hotGaps.length === 0, detail: hotGaps.length ? `${hotGaps.length} Hot lead${hotGaps.length === 1 ? '' : 's'} went more than 7 days without contact` : 'Every Hot lead was reached within 7 days' };
+    if (/review of the week|weekly report/.test(lower)) { const missing = weeklyReviews.filter(w => !w.done); return { text, auto: true, ok: missing.length === 0, detail: weeklyReviews.length ? (missing.length ? `${missing.length} of ${weeklyReviews.length} weekly reviews missing` : `All ${weeklyReviews.length} weekly reviews completed`) : 'No weeks to review yet' }; }
+    return { text, auto: false, ok: null, detail: 'Confirm by hand' };
+  });
+  const autoMet = items.every(i => i.ok !== false);
+  const review = planReviews(plan)[period.key] || {};
+  const decision = ['met', 'not_met'].includes(review.conditions) ? review.conditions : 'auto';
+  const met = decision === 'met' ? true : (decision === 'not_met' ? false : autoMet);
+  return { enabled: true, met, autoMet, decision, note: review.note || '', items, hotGaps, weeklyReviews };
 }
 // The commission actually earned on one sale: prefer the amount locked in at sale time (so a
 // later pay-plan edit never retroactively changes a historical payout), falling back to the
@@ -7000,13 +7247,25 @@ function payoutBreakdownHtml(p) {
       <div class="mono">${v}</div>
     </div>`;
   const comps = p.components || planComponents(p.plan);
+  const basis = p.meetingBasis === 'held' ? 'held' : 'booked';
+  const tiers = planMeetingTiers(p.plan);
+  const nextTier = tiers.find(t => t.min > p.meetingsCount);
+  const ct = p.contactTarget || planContactTarget(p.plan);
+  const weeks = p.contactWeeks || [];
+  const cv = p.conversationsPlan || planConversations(p.plan);
+  const withheldNote = p.withheld ? `<div class="flex items-center justify-between text-sm" style="color:var(--crm-ember)"><div>Withheld — period conditions not met</div><div class="mono">− ${fmtMoney(p.withheld)}</div></div>` : '';
   return `
     ${comps.fixed ? row('Fixed pay', fmtMoney(p.base), '(monthly)') : ''}
-    ${comps.perMeeting ? row('Meetings', fmtMoney(p.meetingsPay), `(${p.meetingsCount} booked × ${fmtMoney(p.meetingRate)})`) : ''}
+    ${comps.perMeeting ? row(`Meetings ${basis}`, fmtMoney(p.meetingsPay), `(${p.meetingsCount} × ${fmtMoney(p.meetingRate)})`) : ''}
+    ${comps.meetingTiers ? row('Meeting bonus', fmtMoney(p.tierBonus || 0), p.tier ? `(${p.tier.min}+ meetings tier)` : (nextTier ? `(${nextTier.min - p.meetingsCount} more for ${fmtMoney(nextTier.amount)})` : '')) : ''}
     ${comps.weeklyBonus ? row('Weekly bonus', fmtMoney(p.bonus), `(${p.qualifyingWeeks} × ${fmtMoney(p.weeklyBonus)} · ≥${p.plan.weeklyThreshold} bookings/wk)`) : ''}
-    ${comps.commission ? row('Commission', fmtMoney(p.commission), `(${(p.commissionRate*100).toFixed(1)}% × ${fmtMoney(p.salesTotal)})`) : ''}
+    ${comps.contactTarget ? row('Contact target', fmtMoney(p.contactBonus || 0), weeks.length ? `(${p.contactHits} of ${weeks.length} week${weeks.length === 1 ? '' : 's'} at ${ct.target}+${ct.mode === 'week' ? ` × ${fmtMoney(ct.amount)}` : ''})` : '(no full week ends in this period)') : ''}
+    ${comps.conversations ? row('Qualified conversations', fmtMoney(p.conversationsPay || 0), `(${p.conversationsCount} × ${fmtMoney(cv.amount)}${p.conversationsCapped ? `, capped at ${fmtMoney(cv.cap)}` : ''})`) : ''}
+    ${comps.commission ? row('Commission on sales handled', fmtMoney(p.commission), `(${(p.commissionRate*100).toFixed(1)}% × ${fmtMoney(p.salesTotal)})`) : ''}
+    ${comps.arrangedSale ? row('Sales from meetings arranged', fmtMoney(p.arrangedPay || 0), `(${(p.arrangedList || []).length} payment${(p.arrangedList || []).length === 1 ? '' : 's'} · ${fmtMoney(p.arrangedUnit || 0)} per sale)`) : ''}
     ${(p.extrasBreakdown || []).map(x => row(`Bonus — ${esc(x.label)}`, fmtMoney(x.amount), x.trigger === 'period' ? '(per period)' : `(${x.count} × ${fmtMoney(x.unit)})`)).join('')}
     ${(p.overrideBreakdown || []).map(ov => row(`Override — ${esc(userName(ov.fromUserId))}'s sales`, fmtMoney(ov.amount), `(${(ov.rate*100).toFixed(1)}% × ${fmtMoney(ov.salesTotal)})`)).join('')}
+    ${withheldNote}
     <div class="border-t border-sand pt-2 mt-2 flex items-center justify-between">
       <div class="font-semibold">Total</div>
       <div class="serif text-2xl">${fmtMoney(p.total)}</div>
@@ -7106,6 +7365,84 @@ function payoutOverridesListHtml(p) {
   `;
 }
 
+function payoutMeetingsHeldListHtml(p) {
+  const list = p.meetingsHeldList || [];
+  if (!list.length) return `<div class="text-sm text-ash py-2">No meetings marked done this period.</div>`;
+  const sorted = list.slice().sort((a, b) => (a.scheduledOn || '').localeCompare(b.scheduledOn || ''));
+  return `
+    <table class="w-full text-sm mt-2">
+      <thead class="text-left text-[11px] uppercase tracking-[0.18em] text-ash"><tr><th class="py-2 font-semibold">Company</th><th class="py-2 font-semibold">Held on</th><th class="py-2 font-semibold">Agenda</th><th class="py-2 font-semibold text-right">Earned</th></tr></thead>
+      <tbody class="divide-row">
+        ${sorted.map(m => `<tr class="row-hover cursor-pointer" data-action="open-contact" data-id="${m.contactId}"><td class="py-2 font-semibold">${esc(m.contactName)}</td><td class="py-2 mono">${fmtDateTime(m.scheduledOn)}</td><td class="py-2 text-ash">${esc(m.agenda || '—')}</td><td class="py-2 mono text-right">${p.meetingBasis === 'held' ? fmtMoney(p.meetingRate) : '—'}</td></tr>`).join('')}
+      </tbody>
+    </table>`;
+}
+function payoutContactWeeksHtml(p) {
+  const weeks = p.contactWeeks || [];
+  const ct = p.contactTarget || planContactTarget(p.plan);
+  if (!weeks.length) return `<div class="text-sm text-ash py-2">No calendar week ends inside this period.</div>`;
+  return `
+    <table class="w-full text-sm mt-2">
+      <thead class="text-left text-[11px] uppercase tracking-[0.18em] text-ash"><tr><th class="py-2 font-semibold">Week (Mon–Sun)</th><th class="py-2 font-semibold text-right">Unique contacts</th><th class="py-2 font-semibold text-right">Target ${ct.target}</th></tr></thead>
+      <tbody class="divide-row">
+        ${weeks.map(w => `<tr><td class="py-2 mono">${fmtUtcDate(w.start)} – ${fmtUtcDate(w.end)}</td><td class="py-2 mono text-right">${w.count}</td><td class="py-2 text-right">${w.hit ? '<span class="chip chip-paid">Reached</span>' : (w.future ? '<span class="chip chip-ghost">In progress</span>' : '<span class="chip chip-inactive">Missed</span>')}</td></tr>`).join('')}
+      </tbody>
+    </table>`;
+}
+function payoutConversationsHtml(p) {
+  const list = p.conversations || [];
+  const cv = p.conversationsPlan || planConversations(p.plan);
+  if (!list.length) return `<div class="text-sm text-ash py-2">No conversations marked valuable this period.</div>`;
+  return `
+    <table class="w-full text-sm mt-2">
+      <thead class="text-left text-[11px] uppercase tracking-[0.18em] text-ash"><tr><th class="py-2 font-semibold">Person</th><th class="py-2 font-semibold">On</th><th class="py-2 font-semibold">Channel</th><th class="py-2 font-semibold text-right">Earned</th></tr></thead>
+      <tbody class="divide-row">
+        ${list.map(x => `<tr class="row-hover cursor-pointer" data-action="open-contact" data-id="${x.contactId}"><td class="py-2 font-semibold">${esc(x.contactName)}</td><td class="py-2 mono">${fmtUtcDate(x.day)}</td><td class="py-2 text-ash">${esc(x.channel)}</td><td class="py-2 mono text-right">${x.excluded ? `<span class="text-ash">${esc(x.excluded)}</span>` : fmtMoney(cv.amount)}</td></tr>`).join('')}
+      </tbody>
+    </table>
+    ${p.conversationsCapped ? `<div class="text-xs text-ash mt-1">Capped at ${fmtMoney(cv.cap)} for the period.</div>` : ''}`;
+}
+function payoutArrangedListHtml(p) {
+  const list = p.arrangedList || [];
+  if (!list.length) return `<div class="text-sm text-ash py-2">No payments on sales from meetings this person arranged.</div>`;
+  const sorted = list.slice().sort((a, b) => (a.paymentDate || '').localeCompare(b.paymentDate || ''));
+  return `
+    <table class="w-full text-sm mt-2">
+      <thead class="text-left text-[11px] uppercase tracking-[0.18em] text-ash"><tr><th class="py-2 font-semibold">Client</th><th class="py-2 font-semibold">Handled by</th><th class="py-2 font-semibold">Paid on</th><th class="py-2 font-semibold text-right">Payment</th><th class="py-2 font-semibold text-right">Earned</th></tr></thead>
+      <tbody class="divide-row">
+        ${sorted.map(s => `<tr class="row-hover cursor-pointer" data-action="open-contact" data-id="${s.contactId}"><td class="py-2 font-semibold">${esc(s.contactName)}</td><td class="py-2 text-ash">${esc(userName(saleHandledBy(s)).replace(' (you)', ''))}${s.paymentPercent < 100 ? ` <span class="text-xs">(${s.paymentPercent}%)</span>` : ''}</td><td class="py-2 mono">${fmtDate(s.paymentDate)}</td><td class="py-2 mono text-right">${fmtMoney(s.paymentAmount)}</td><td class="py-2 mono text-right">${fmtMoney(s.arrangedAmount)}</td></tr>`).join('')}
+      </tbody>
+    </table>`;
+}
+/* The period's conditions: automatic checks, the Owner's decision, and what is withheld. */
+function payoutConditionsHtml(p, editable) {
+  const c = p.conditions;
+  if (!c || !c.enabled) return '';
+  const icon = (i) => i.auto ? (i.ok ? '<span class="ok">✓</span>' : '<span class="bad">✗</span>') : '<span class="manual">?</span>';
+  const hotRows = c.hotGaps.length ? `<div class="text-xs text-ash mt-1 ml-6">${c.hotGaps.slice(0, 8).map(g => `<span class="row-hover cursor-pointer" data-action="open-contact" data-id="${g.contactId}">${esc(g.contactName)} (${g.gap} days${g.lastTouch ? `, last ${fmtUtcDate(g.lastTouch)}` : ', never'})</span>`).join(' · ')}${c.hotGaps.length > 8 ? ` · and ${c.hotGaps.length - 8} more` : ''}</div>` : '';
+  const weekRows = c.weeklyReviews.some(w => !w.done) ? `<div class="text-xs text-ash mt-1 ml-6">Missing: ${c.weeklyReviews.filter(w => !w.done).map(w => `week of ${fmtUtcDate(w.start)}`).join(', ')}</div>` : '';
+  return `
+    <div class="mt-5 rounded-xl border border-sand p-4" data-testid="payout-conditions-${esc(p.mKey)}">
+      <div class="flex items-center justify-between gap-3 flex-wrap">
+        <div class="text-[11px] mono uppercase tracking-[0.2em] text-ash">Conditions for this period</div>
+        <span class="chip ${c.met ? 'chip-paid' : 'chip-inactive'}">${c.met ? 'Met — variable pay released' : (p.withheld ? `Not met — ${fmtMoney(p.withheld)} withheld` : 'Not met — nothing to withhold yet')}${c.decision !== 'auto' ? ' (set by the Owner)' : ''}</span>
+      </div>
+      <div class="mt-2">
+        ${c.items.map((i, idx) => `<div class="pay-condition">${icon(i)}<div class="min-w-0 flex-1"><div>${esc(i.text)}</div><div class="text-xs text-ash">${esc(i.detail)}</div>${/\bhot\b/i.test(i.text) ? hotRows : ''}${/review of the week|weekly report/i.test(i.text) ? weekRows : ''}</div></div>`).join('')}
+      </div>
+      ${editable ? `
+      <div class="mt-3 pt-3 border-t border-sand grid md:grid-cols-[auto_1fr_auto] gap-3 items-end">
+        <label><div class="label">Owner's decision</div>
+          <select class="select" data-payout-review-field="conditions" data-user-id="${esc(p.userId)}" data-period="${esc(p.mKey)}">
+            <option value="auto" ${c.decision === 'auto' ? 'selected' : ''}>Follow the automatic checks (${c.autoMet ? 'met' : 'not met'})</option>
+            <option value="met" ${c.decision === 'met' ? 'selected' : ''}>Conditions met — release variable pay</option>
+            <option value="not_met" ${c.decision === 'not_met' ? 'selected' : ''}>Conditions not met — withhold variable pay</option>
+          </select></label>
+        <label><div class="label">Note to the teammate <span class="text-ash normal-case">— what was excluded and why</span></div><input class="input" data-payout-review-field="note" data-user-id="${esc(p.userId)}" data-period="${esc(p.mKey)}" value="${esc(c.note)}" placeholder="e.g. 3 Hot leads not contacted in week 2"/></label>
+        <button class="btn btn-ghost" data-action="save-payout-review" data-user-id="${esc(p.userId)}" data-period="${esc(p.mKey)}" data-testid="btn-save-payout-review-${esc(p.mKey)}">Save review</button>
+      </div>` : (c.note ? `<div class="text-xs text-ash mt-3 pt-3 border-t border-sand">Owner's note: ${esc(c.note)}</div>` : '')}
+    </div>`;
+}
 /* Owner-only overview: every teammate's current-month total, instead of one blended figure. */
 function renderPayoutsRosterOverview() {
   const people = (ui.teamUsers && ui.teamUsers.length ? ui.teamUsers : rosterUsers()).filter(u => u.active !== false);
@@ -7152,13 +7489,8 @@ function renderPayoutPrintView() {
       <div class="card p-5 mb-6 payout-print-block">
         <div class="serif text-2xl mb-1">Payout plan</div>
         <div class="text-sm text-ash">${esc(planDef.label)} · counts from ${fmtDate(payoutEffectiveFrom(p.userId))} forward</div>
-        <div class="mt-3 flex flex-wrap gap-2 text-sm">
-          ${planDef.fields.includes('basePay') ? `<span class="kbd">Base ${fmtMoney(plan.basePay)} / mo${payoutCycleDays(plan) ? ' (prorated per period)' : (plan.payoutCycle === 'semimonthly' ? ' (half each period)' : '')}</span>` : ''}
-        <span class="kbd">Paid out ${esc(payoutCycleLabel(plan))}</span>
-          ${planDef.fields.includes('perMeeting') ? `<span class="kbd">${fmtMoney(plan.perMeeting)} / meeting booked</span>` : ''}
-          ${planDef.fields.includes('weeklyBonus') ? `<span class="kbd">${fmtMoney(plan.weeklyBonus)} bonus per week ≥${plan.weeklyThreshold} bookings</span>` : ''}
-          ${planDef.fields.includes('commissionRate') ? `<span class="kbd">${(Number(plan.commissionRate)*100).toFixed(1)}% commission on paid sales</span>` : ''}${extrasKbdHtml(plan)}
-        </div>
+        <ul class="pay-plain mt-3">${planSentences(plan).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+        <div class="mt-3 flex flex-wrap gap-2 text-sm"><span class="kbd">Paid out ${esc(payoutCycleLabel(plan))}</span></div>
       </div>
       <div class="card p-5 payout-print-block">
         <div class="flex items-baseline justify-between gap-3">
@@ -7174,14 +7506,19 @@ function renderPayoutPrintView() {
         <div class="mt-4 grid grid-cols-2 gap-x-8 gap-y-1">
           ${payoutBreakdownHtml(p)}
         </div>
-        <div class="mt-5">
+        ${payoutConditionsHtml(p, false)}
+        ${p.meetingBasis === 'held' ? `<div class="mt-5"><div class="text-[11px] mono uppercase tracking-[0.2em] text-ash">Meetings held this period (${p.meetingsHeldList.length})</div>${payoutMeetingsHeldListHtml(p)}</div>` : ''}
+        <div class="mt-${p.meetingBasis === 'held' ? '3' : '5'}">
           <div class="text-[11px] mono uppercase tracking-[0.2em] text-ash">Meetings booked this period (${p.meetingsList.length})</div>
           ${payoutMeetingsListHtml(p)}
         </div>
+        ${p.components.contactTarget ? `<div class="mt-3"><div class="text-[11px] mono uppercase tracking-[0.2em] text-ash">Unique contacts per week</div>${payoutContactWeeksHtml(p)}</div>` : ''}
+        ${p.components.conversations ? `<div class="mt-3"><div class="text-[11px] mono uppercase tracking-[0.2em] text-ash">Qualified conversations (${p.conversationsCount})</div>${payoutConversationsHtml(p)}</div>` : ''}
         <div class="mt-3">
-          <div class="text-[11px] mono uppercase tracking-[0.2em] text-ash">Payments received this period (${p.salesList.length})</div>
+          <div class="text-[11px] mono uppercase tracking-[0.2em] text-ash">Payments received on sales handled (${p.salesList.length})</div>
           ${payoutSalesListHtml(p)}
         </div>
+        ${p.components.arrangedSale ? `<div class="mt-3"><div class="text-[11px] mono uppercase tracking-[0.2em] text-ash">Payments on sales from meetings arranged (${p.arrangedList.length})</div>${payoutArrangedListHtml(p)}</div>` : ''}
         ${(p.overrideBreakdown || []).length ? `
         <div class="mt-3">
           <div class="text-[11px] mono uppercase tracking-[0.2em] text-ash">Override-eligible payments this period</div>
@@ -7219,20 +7556,53 @@ function renderPayouts() {
         <div class="mt-4 grid grid-cols-2 gap-x-8 gap-y-1">
           ${payoutBreakdownHtml(p)}
         </div>
-        <details class="mt-5" ${p.meetingsList.length>0?'open':''}>
+        ${payoutConditionsHtml(p, canManagePayroll())}
+        ${p.meetingBasis === 'held' ? `
+        <details class="mt-5" ${p.meetingsHeldList.length>0?'open':''}>
+          <summary class="flex items-center gap-2 text-[11px] mono uppercase tracking-[0.2em] text-ash hover:text-ink">
+            <span>Meetings held this period (${p.meetingsHeldList.length})</span>
+            <span class="opacity-50">▾</span>
+          </summary>
+          ${payoutMeetingsHeldListHtml(p)}
+        </details>` : ''}
+        <details class="mt-${p.meetingBasis === 'held' ? '3' : '5'}" ${p.meetingBasis !== 'held' && p.meetingsList.length>0?'open':''}>
           <summary class="flex items-center gap-2 text-[11px] mono uppercase tracking-[0.2em] text-ash hover:text-ink">
             <span>Meetings booked this period (${p.meetingsList.length})</span>
             <span class="opacity-50">▾</span>
           </summary>
           ${payoutMeetingsListHtml(p)}
         </details>
+        ${p.components.contactTarget ? `
+        <details class="mt-3" open>
+          <summary class="flex items-center gap-2 text-[11px] mono uppercase tracking-[0.2em] text-ash hover:text-ink">
+            <span>Unique contacts per week (${p.contactHits} of ${p.contactWeeks.length} reached)</span>
+            <span class="opacity-50">▾</span>
+          </summary>
+          ${payoutContactWeeksHtml(p)}
+        </details>` : ''}
+        ${p.components.conversations ? `
+        <details class="mt-3" ${p.conversations.length>0?'open':''}>
+          <summary class="flex items-center gap-2 text-[11px] mono uppercase tracking-[0.2em] text-ash hover:text-ink">
+            <span>Qualified conversations this period (${p.conversationsCount})</span>
+            <span class="opacity-50">▾</span>
+          </summary>
+          ${payoutConversationsHtml(p)}
+        </details>` : ''}
         <details class="mt-3" ${p.salesList.length>0?'open':''}>
           <summary class="flex items-center gap-2 text-[11px] mono uppercase tracking-[0.2em] text-ash hover:text-ink">
-            <span>Payments received this period (${p.salesList.length})</span>
+            <span>Payments received on sales handled (${p.salesList.length})</span>
             <span class="opacity-50">▾</span>
           </summary>
           ${payoutSalesListHtml(p)}
         </details>
+        ${p.components.arrangedSale ? `
+        <details class="mt-3" ${p.arrangedList.length>0?'open':''}>
+          <summary class="flex items-center gap-2 text-[11px] mono uppercase tracking-[0.2em] text-ash hover:text-ink">
+            <span>Payments on sales from meetings arranged (${p.arrangedList.length})</span>
+            <span class="opacity-50">▾</span>
+          </summary>
+          ${payoutArrangedListHtml(p)}
+        </details>` : ''}
         ${(p.overrideBreakdown || []).length ? `
         <details class="mt-3">
           <summary class="flex items-center gap-2 text-[11px] mono uppercase tracking-[0.2em] text-ash hover:text-ink">
@@ -7255,13 +7625,8 @@ function renderPayouts() {
         </div>
         ${canManagePayroll() ? `<button class="btn btn-ghost" data-action="edit-teammate-payplan" data-user-id="${esc(targetUserId)}">Edit plan</button>` : ''}
       </div>
-      <div class="mt-3 flex flex-wrap gap-2 text-sm">
-        ${planDef.fields.includes('basePay') ? `<span class="kbd">Base ${fmtMoney(plan.basePay)} / mo${payoutCycleDays(plan) ? ' (prorated per period)' : (plan.payoutCycle === 'semimonthly' ? ' (half each period)' : '')}</span>` : ''}
-        <span class="kbd">Paid out ${esc(payoutCycleLabel(plan))}</span>
-        ${planDef.fields.includes('perMeeting') ? `<span class="kbd">${fmtMoney(plan.perMeeting)} / meeting booked</span>` : ''}
-        ${planDef.fields.includes('weeklyBonus') ? `<span class="kbd">${fmtMoney(plan.weeklyBonus)} bonus per week ≥${plan.weeklyThreshold} bookings</span>` : ''}
-        ${planDef.fields.includes('commissionRate') ? `<span class="kbd">${(Number(plan.commissionRate)*100).toFixed(1)}% commission on paid sales</span>` : ''}${extrasKbdHtml(plan)}
-      </div>
+      <ul class="pay-plain mt-3" data-testid="payout-plan-sentences">${planSentences(plan).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+      <div class="mt-3 flex flex-wrap gap-2 text-sm"><span class="kbd">Paid out ${esc(payoutCycleLabel(plan))}</span></div>
     </div>
     <div class="grid grid-cols-1 gap-4">${rows}</div>
   `;
@@ -7488,29 +7853,75 @@ function preparedGoogleSheetsScript() {
     .replace(/__SHEET_NAME__/g, appsScriptString(sheetName));
 }
 
+function loadPayPlanTemplate(userId, key) {
+  const template = planTemplate(key);
+  if (!template) return null;
+  const saved = payPlanFor(userId);
+  const plan = { ...saved, ...template.plan, components: normalizeComponents(template.plan.components), meetingTiers: planMeetingTiers(template.plan), conditions: planConditions(template.plan), overrides: saved.overrides || [], reviews: planReviews(saved) };
+  ui.payPlanEditorPlan = ui.payPlanEditorPlan || {}; ui.payPlanEditorPlan[userId] = plan;
+  ui.payPlanEditorComponents = ui.payPlanEditorComponents || {}; ui.payPlanEditorComponents[userId] = planComponents(plan);
+  ui.payPlanEditorExtras = ui.payPlanEditorExtras || {}; ui.payPlanEditorExtras[userId] = planExtras(plan).map(x => ({ ...x }));
+  ui.payPlanEditorTiers = ui.payPlanEditorTiers || {}; ui.payPlanEditorTiers[userId] = planMeetingTiers(plan).map(t => ({ ...t }));
+  return plan;
+}
+function savePayoutReview(userId, periodKey, decision, note) {
+  state.payPlans = state.payPlans || {};
+  const plan = { ...payPlanFor(userId) };
+  const reviews = { ...planReviews(plan) };
+  const conditions = ['met', 'not_met'].includes(decision) ? decision : 'auto';
+  const text = String(note || '').trim();
+  if (conditions === 'auto' && !text) delete reviews[periodKey]; else reviews[periodKey] = { conditions, note: text };
+  plan.reviews = reviews;
+  state.payPlans[userId] = plan;
+  return plan;
+}
 function payPlanRowHtml(user) {
-  const plan = payPlanFor(user.id);
+  const saved = payPlanFor(user.id);
+  ui.payPlanEditorPlan = ui.payPlanEditorPlan || {};
+  const plan = ui.payPlanEditorPlan[user.id] || saved;   // a loaded template shows here until saved
   ui.payPlanEditorComponents = ui.payPlanEditorComponents || {};
   if (!ui.payPlanEditorComponents[user.id]) ui.payPlanEditorComponents[user.id] = planComponents(plan);
   const comps = ui.payPlanEditorComponents[user.id];
   ui.payPlanEditorExtras = ui.payPlanEditorExtras || {};
   if (!ui.payPlanEditorExtras[user.id]) ui.payPlanEditorExtras[user.id] = planExtras(plan).map(x => ({ ...x }));
   const draftExtras = ui.payPlanEditorExtras[user.id];
-  const numberField = (key, label, isPercent) => `
-    <label><div class="label">${esc(label)}</div>
-      <input class="input" type="number" min="0" step="0.01" data-payplan-field="${key}" data-user-id="${esc(user.id)}"
-        value="${isPercent ? (Number(plan[key] || 0) * 100) : Number(plan[key] || 0)}"/></label>`;
-  const componentsHtml = `<div class="pay-components">${Object.entries(PAY_COMPONENTS).map(([key, def]) => `
-    <label class="pay-component ${comps[key] ? 'on' : ''}">
-      <input type="checkbox" data-plan-component="${key}" data-user-id="${esc(user.id)}" ${comps[key] ? 'checked' : ''}/>
-      <span><strong>${esc(def.label)}</strong><small>${esc(def.copy)}</small></span>
-    </label>`).join('')}</div>`;
+  ui.payPlanEditorTiers = ui.payPlanEditorTiers || {};
+  if (!ui.payPlanEditorTiers[user.id]) ui.payPlanEditorTiers[user.id] = planMeetingTiers(plan).map(t => ({ ...t }));
+  const draftTiers = ui.payPlanEditorTiers[user.id];
+  const uid = esc(user.id);
+  const num = (key, label, value, opts = {}) => `<label><div class="label">${esc(label)}</div><input class="input" type="number" min="${opts.min ?? 0}" step="${opts.step ?? '0.01'}" data-payplan-field="${key}" data-user-id="${uid}" value="${value}"/></label>`;
+  const ct = planContactTarget(plan), cv = planConversations(plan), as = planArrangedSale(plan), cond = planConditions(plan);
+  const fieldsFor = {
+    fixed: () => num('basePay', 'Per month (USD)', Number(plan.basePay || 0)),
+    perMeeting: () => `${num('perMeeting', 'Per meeting (USD)', Number(plan.perMeeting || 0))}
+      <label><div class="label">Counts</div><select class="select" data-payplan-field="meetingBasis" data-user-id="${uid}"><option value="booked" ${planMeetingBasis(plan) === 'booked' ? 'selected' : ''}>Meetings booked</option><option value="held" ${planMeetingBasis(plan) === 'held' ? 'selected' : ''}>Meetings held (marked done)</option></select></label>`,
+    meetingTiers: () => `<div class="space-y-2" style="grid-column:1/-1" data-testid="payplan-tiers-${uid}">
+      ${draftTiers.length ? draftTiers.map((t, idx) => `<div class="pay-tier-row">
+        <label><div class="label">From N meetings</div><input class="input" type="number" min="1" step="1" data-tier-field="min" data-user-id="${uid}" data-row="${idx}" value="${Number(t.min || 0)}"/></label>
+        <label><div class="label">Bonus (USD)</div><input class="input" type="number" min="0" step="0.01" data-tier-field="amount" data-user-id="${uid}" data-row="${idx}" value="${Number(t.amount || 0)}"/></label>
+        <button class="btn btn-ghost" data-action="remove-payplan-tier" data-user-id="${uid}" data-row="${idx}" title="Remove">${svgIcon('trash')}</button>
+      </div>`).join('') : '<div class="text-xs text-ash">No tiers yet.</div>'}
+      <button class="btn btn-ghost" data-action="add-payplan-tier" data-user-id="${uid}">${svgIcon('plus')} Add tier</button>
+    </div>`,
+    weeklyBonus: () => `${num('weeklyBonus', 'Per qualifying week (USD)', Number(plan.weeklyBonus || 0))}${num('weeklyThreshold', 'Meetings booked per week', Number(plan.weeklyThreshold || 1), { min: 1, step: 1 })}`,
+    contactTarget: () => `${num('ct_target', 'Unique contacts per week', ct.target, { min: 1, step: 1 })}${num('ct_amount', 'Bonus (USD)', ct.amount)}
+      <label><div class="label">Paid</div><select class="select" data-payplan-field="ct_mode" data-user-id="${uid}"><option value="period" ${ct.mode === 'period' ? 'selected' : ''}>Once per period, only if every week reaches it</option><option value="week" ${ct.mode === 'week' ? 'selected' : ''}>For each week that reaches it</option></select></label>`,
+    conversations: () => `${num('cv_amount', 'Per conversation (USD)', cv.amount)}${num('cv_cap', 'Cap per period (USD, 0 = none)', cv.cap)}`,
+    commission: () => num('commissionRate', 'Commission %', Number(plan.commissionRate || 0) * 100),
+    arrangedSale: () => num('as_amount', 'Per sale (USD)', as.amount),
+  };
+  const ruleCard = (key) => { const def = PAY_COMPONENTS[key]; return `
+    <div class="pay-rule ${comps[key] ? 'on' : ''}" data-testid="payplan-rule-${key}-${uid}">
+      <label><input type="checkbox" data-plan-component="${key}" data-user-id="${uid}" ${comps[key] ? 'checked' : ''}/><span><strong>${esc(def.label)}</strong><small>${esc(def.copy)}</small></span></label>
+      ${comps[key] ? `<div class="pay-rule-fields">${fieldsFor[key]()}</div>` : ''}
+    </div>`; };
+  const group = (g) => `<div class="pay-group-title">${esc(PAY_COMPONENT_GROUPS[g])}</div><div class="pay-rules">${Object.keys(PAY_COMPONENTS).filter(k => PAY_COMPONENTS[k].group === g).map(ruleCard).join('')}</div>`;
   const extraRowHtml = (x, idx) => `
     <div class="grid md:grid-cols-[1fr_.5fr_.9fr_auto] gap-3 items-end">
-      <label><div class="label">Bonus for…</div><input class="input" data-extra-field="label" data-user-id="${esc(user.id)}" data-row="${idx}" value="${esc(x.label)}" placeholder="e.g. Showroom day, Trade show lead"/></label>
-      <label><div class="label">Amount (USD)</div><input class="input" type="number" min="0" step="0.01" data-extra-field="amount" data-user-id="${esc(user.id)}" data-row="${idx}" value="${Number(x.amount || 0)}"/></label>
-      <label><div class="label">Paid</div><select class="select" data-extra-field="trigger" data-user-id="${esc(user.id)}" data-row="${idx}">${Object.entries(EXTRA_BONUS_TRIGGERS).map(([k, l]) => `<option value="${k}" ${x.trigger === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
-      <button class="btn btn-ghost" data-action="remove-payplan-extra" data-user-id="${esc(user.id)}" data-row="${idx}" title="Remove">${svgIcon('trash')}</button>
+      <label><div class="label">Bonus for…</div><input class="input" data-extra-field="label" data-user-id="${uid}" data-row="${idx}" value="${esc(x.label)}" placeholder="e.g. Showroom day, Trade show lead"/></label>
+      <label><div class="label">Amount (USD)</div><input class="input" type="number" min="0" step="0.01" data-extra-field="amount" data-user-id="${uid}" data-row="${idx}" value="${Number(x.amount || 0)}"/></label>
+      <label><div class="label">Paid</div><select class="select" data-extra-field="trigger" data-user-id="${uid}" data-row="${idx}">${Object.entries(EXTRA_BONUS_TRIGGERS).map(([k, l]) => `<option value="${k}" ${x.trigger === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+      <button class="btn btn-ghost" data-action="remove-payplan-extra" data-user-id="${uid}" data-row="${idx}" title="Remove">${svgIcon('trash')}</button>
     </div>`;
   // Draft overrides being edited (before Save) live in ui.payPlanEditorOverrides, seeded from the
   // saved plan the first time this person's card renders after a page load.
@@ -7522,50 +7933,59 @@ function payPlanRowHtml(user) {
   const overrideRowHtml = (ov, idx) => `
     <div class="grid md:grid-cols-[1fr_.5fr_.6fr_auto] gap-3 items-end">
       <label><div class="label">Earn a % of this teammate's sales</div>
-        <select class="select" data-override-field="fromUserId" data-user-id="${esc(user.id)}" data-row="${idx}">
+        <select class="select" data-override-field="fromUserId" data-user-id="${uid}" data-row="${idx}">
           <option value="">Choose a teammate…</option>
           ${rosterUsers().filter(u => u.id !== user.id).map(u => `<option value="${esc(u.id)}" ${ov.fromUserId===u.id?'selected':''}>${esc(u.name || u.email || 'Unnamed user')}</option>`).join('')}
         </select>
       </label>
-      <label><div class="label">Override %</div><input class="input" type="number" min="0" step="0.01" data-override-field="rate" data-user-id="${esc(user.id)}" data-row="${idx}" value="${Number(ov.rate || 0) * 100}"/></label>
-      <label><div class="label">Effective from</div><input class="input" type="date" data-override-field="effectiveFrom" data-user-id="${esc(user.id)}" data-row="${idx}" value="${esc(ov.effectiveFrom || localDateKey(new Date()))}"/></label>
-      <button class="btn btn-ghost" data-action="remove-payplan-override" data-user-id="${esc(user.id)}" data-row="${idx}" title="Remove">${svgIcon('trash')}</button>
+      <label><div class="label">Override %</div><input class="input" type="number" min="0" step="0.01" data-override-field="rate" data-user-id="${uid}" data-row="${idx}" value="${Number(ov.rate || 0) * 100}"/></label>
+      <label><div class="label">Effective from</div><input class="input" type="date" data-override-field="effectiveFrom" data-user-id="${uid}" data-row="${idx}" value="${esc(ov.effectiveFrom || localDateKey(new Date()))}"/></label>
+      <button class="btn btn-ghost" data-action="remove-payplan-override" data-user-id="${uid}" data-row="${idx}" title="Remove">${svgIcon('trash')}</button>
     </div>`;
+  const draftPlan = { ...plan, components: comps, extras: draftExtras, meetingTiers: draftTiers, overrides: draftOverrides };
   return `
-    <div class="card p-4" data-testid="payplan-row-${esc(user.id)}">
-      <div class="flex items-center justify-between gap-3 mb-3">
+    <div class="card p-4" data-testid="payplan-row-${uid}">
+      <div class="flex items-center justify-between gap-3 mb-3 flex-wrap">
         <div><strong>${esc(user.name || user.email || 'Unnamed user')}</strong> <span class="text-xs text-ash">· ${esc(roleLabel(user.role))} · on the team since ${fmtDate(user.created_at)}</span></div>
-        <button class="btn btn-ember" data-action="save-pay-plan" data-user-id="${esc(user.id)}">Save plan</button>
+        <div class="flex items-center gap-2">
+          <select class="select" data-payplan-template="${uid}" data-testid="payplan-template-${uid}" title="Load a ready-made plan into this editor"><option value="">Start from a template…</option>${Object.entries(PAY_PLAN_TEMPLATES).map(([k, t]) => `<option value="${k}">${esc(t.label)}</option>`).join('')}</select>
+          <button class="btn btn-ember" data-action="save-pay-plan" data-user-id="${uid}">Save plan</button>
+        </div>
       </div>
-      <div class="label">Pay components <span class="text-ash normal-case">— switch on any mix</span></div>
-      ${componentsHtml}
-      <div class="grid md:grid-cols-3 gap-3 mt-3">
-        <label><div class="label">Effective from</div><input class="input" type="date" data-payplan-field="effectiveFrom" data-user-id="${esc(user.id)}" value="${esc(plan.effectiveFrom || userStartDateKey(user.id) || localDateKey(new Date()))}"/></label>
+      ${ui.payPlanEditorPlan[user.id] ? `<div class="text-xs mb-3" style="color:var(--crm-ember)">Template loaded — check the amounts below and press Save plan. Nothing is saved yet.</div>` : ''}
+      <div class="rounded-xl border border-sand p-3 bg-paper">
+        <div class="label">This plan in plain words</div>
+        <ul class="pay-plain" data-testid="payplan-sentences-${uid}">${planSentences(draftPlan).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+      </div>
+      ${group('base')}${group('activity')}${group('sales')}
+      <div class="pay-group-title">Conditions</div>
+      <div class="pay-rule ${cond.enabled ? 'on' : ''}">
+        <label><input type="checkbox" data-payplan-check="conditionsEnabled" data-user-id="${uid}" ${cond.enabled ? 'checked' : ''}/><span><strong>Variable pay depends on conditions</strong><small>Fixed pay and the per-meeting fee are always paid. Everything else is paid for a period only when these were met. The CRM checks Hot-lead follow-up (every 7 days) and the weekly "Review of the week" by itself; the rest you confirm on the Payouts page.</small></span></label>
+        <div class="pay-rule-fields" style="grid-template-columns:1fr"><label><div class="label">One condition per line</div><textarea class="textarea" rows="3" data-payplan-field="conditionsItems" data-user-id="${uid}">${esc((cond.items.length ? cond.items : DEFAULT_PAY_CONDITIONS).join('\n'))}</textarea></label></div>
+      </div>
+      <div class="pay-group-title">Payout cycle</div>
+      <div class="grid md:grid-cols-3 gap-3">
+        <label><div class="label">Effective from</div><input class="input" type="date" data-payplan-field="effectiveFrom" data-user-id="${uid}" value="${esc(plan.effectiveFrom || userStartDateKey(user.id) || localDateKey(new Date()))}"/></label>
         <label><div class="label">Payout cycle</div>
-          <select class="select" data-payplan-field="payoutCycle" data-user-id="${esc(user.id)}">
+          <select class="select" data-payplan-field="payoutCycle" data-user-id="${uid}">
             ${Object.entries(PAYOUT_CYCLES).map(([key, def]) => `<option value="${key}" ${plan.payoutCycle===key?'selected':''}>${esc(def.label)}</option>`).join('')}
           </select>
         </label>
-        <label><div class="label">Custom cycle length (days)<span class="text-ash"> — custom only</span></div><input class="input" type="number" min="1" step="1" data-payplan-field="payoutCycleDays" data-user-id="${esc(user.id)}" value="${Number(plan.payoutCycleDays || 14)}"/></label>
-        <label><div class="label">Cycle starts counting from<span class="text-ash"> — weekly / bi-weekly / custom</span></div><input class="input" type="date" data-payplan-field="payoutCycleAnchor" data-user-id="${esc(user.id)}" value="${esc(plan.payoutCycleAnchor || plan.effectiveFrom || userStartDateKey(user.id) || localDateKey(new Date()))}"/></label>
+        <label><div class="label">Custom cycle length (days)<span class="text-ash"> — custom only</span></div><input class="input" type="number" min="1" step="1" data-payplan-field="payoutCycleDays" data-user-id="${uid}" value="${Number(plan.payoutCycleDays || 14)}"/></label>
+        <label><div class="label">Cycle starts counting from<span class="text-ash"> — weekly / bi-weekly / custom</span></div><input class="input" type="date" data-payplan-field="payoutCycleAnchor" data-user-id="${uid}" value="${esc(plan.payoutCycleAnchor || plan.effectiveFrom || userStartDateKey(user.id) || localDateKey(new Date()))}"/></label>
         <div class="md:col-span-3 text-xs text-ash">Monthly pays out on the 1st of the following month. Weekly, bi-weekly and custom cycles run back-to-back from the start date and pay out the day after each period ends; the fixed monthly pay is prorated to the period length.</div>
-        ${comps.fixed ? numberField('basePay', 'Fixed monthly pay', false) : ''}
-        ${comps.perMeeting ? numberField('perMeeting', 'Per meeting booked', false) : ''}
-        ${comps.weeklyBonus ? numberField('weeklyBonus', 'Weekly bonus', false) : ''}
-        ${comps.weeklyBonus ? numberField('weeklyThreshold', 'Bonus threshold (bookings/wk)', false) : ''}
-        ${comps.commission ? numberField('commissionRate', 'Commission %', true) : ''}
       </div>
       <div class="mt-4 pt-4 border-t border-sand">
         <div class="flex items-center justify-between gap-3 mb-2">
           <div class="label">Extra bonuses <span class="text-ash normal-case">— anything else this person earns</span></div>
-          <button class="btn btn-ghost" data-action="add-payplan-extra" data-user-id="${esc(user.id)}">${svgIcon('plus')} Add bonus</button>
+          <button class="btn btn-ghost" data-action="add-payplan-extra" data-user-id="${uid}">${svgIcon('plus')} Add bonus</button>
         </div>
-        <div class="space-y-3" data-testid="payplan-extras-${esc(user.id)}">${draftExtras.length ? draftExtras.map(extraRowHtml).join('') : '<div class="text-xs text-ash">No extra bonuses.</div>'}</div>
+        <div class="space-y-3" data-testid="payplan-extras-${uid}">${draftExtras.length ? draftExtras.map(extraRowHtml).join('') : '<div class="text-xs text-ash">No extra bonuses.</div>'}</div>
       </div>
       <div class="mt-4 pt-4 border-t border-sand">
         <div class="flex items-center justify-between gap-3 mb-2">
           <div class="label">Sales overrides <span class="text-ash normal-case">— earns a % of another teammate's paid sales, on top of the plan above</span></div>
-          <button class="btn btn-ghost" data-action="add-payplan-override" data-user-id="${esc(user.id)}">${svgIcon('plus')} Add override</button>
+          <button class="btn btn-ghost" data-action="add-payplan-override" data-user-id="${uid}">${svgIcon('plus')} Add override</button>
         </div>
         <div class="space-y-3">
           ${draftOverrides.length ? draftOverrides.map((ov, idx) => overrideRowHtml(ov, idx)).join('') : '<div class="text-xs text-ash">No overrides configured.</div>'}
@@ -7603,13 +8023,8 @@ function renderWorkspaceSettings() {
         <div class="text-[10px] mono uppercase tracking-[0.2em] text-ember">Personal compensation</div>
         <h2 class="serif text-2xl mt-2">Your pay plan</h2>
         <p class="text-sm text-ash mt-1 mb-5">Set by the Owner. See the Payouts tab under Sales & Payouts for your full breakdown.</p>
-        <div class="flex flex-wrap gap-2 text-sm">
-          <span class="kbd">${esc(myPlanDef.label)}</span>
-          ${myPlanDef.fields.includes('basePay') ? `<span class="kbd">Base ${fmtMoney(myPlan.basePay)} / mo</span>` : ''}
-          ${myPlanDef.fields.includes('perMeeting') ? `<span class="kbd">${fmtMoney(myPlan.perMeeting)} / meeting booked</span>` : ''}
-          ${myPlanDef.fields.includes('weeklyBonus') ? `<span class="kbd">${fmtMoney(myPlan.weeklyBonus)} bonus per week ≥${myPlan.weeklyThreshold} bookings</span>` : ''}
-          ${myPlanDef.fields.includes('commissionRate') ? `<span class="kbd">${(Number(myPlan.commissionRate)*100).toFixed(1)}% commission on paid sales</span>` : ''}${extrasKbdHtml(myPlan)}
-        </div>
+        <ul class="pay-plain">${planSentences(myPlan).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+        ${planConditions(myPlan).enabled ? `<div class="text-xs text-ash mt-2">Conditions each period: ${planConditions(myPlan).items.map(esc).join(' · ')}</div>` : ''}
         <div class="text-xs text-ash mt-3">Counts from ${fmtDate(payoutEffectiveFrom(ui.currentUser.id))} forward.</div>
         <div class="mt-5 pt-4 border-t border-sand">
           <div class="label">Your payout cycle <span class="text-ash normal-case">— how often you are paid out; currently ${esc(payoutCycleLabel(myPlan))}</span></div>
@@ -9933,7 +10348,7 @@ function renderContactDrawer() {
                   <div class="min-w-0">
                     <div class="text-sm font-semibold">${esc(s.description || 'Estimate')} · <span class="mono">${fmtMoney(s.amount)}</span>${optionLabel ? ` <span class="chip chip-brand" title="One of several options for the same scope — the set counts once">${esc(optionLabel)}</span>` : ''}${extras.length ? `<span class="text-xs text-ash font-normal"> + ${extras.slice(0, -1).join(' + ')} = ${extras[extras.length - 1]} <span title="Shipping and installation are part of what the client pays, but earn no commission and are not part of sales totals">(commission on ${fmtMoney(s.amount)} only)</span></span>` : ''}</div>
                     <div class="text-xs text-ash mono">Logged ${fmtUtcDate(s.date)} · ${saleProgressLabel(s)}${findProject(c, s.projectId) ? ` · ${esc(projectName(c, findProject(c, s.projectId)))}` : ''}</div>
-                    ${canManagePayroll() ? `<div class="text-xs text-ash mt-0.5">Credited to <span class="font-semibold">${esc(userName(s.createdByUserId || s.ownerId) || 'Unassigned')}</span></div>` : ''}
+                    ${canManagePayroll() ? `<div class="text-xs text-ash mt-0.5">Handled by <span class="font-semibold">${esc(userName(s.createdByUserId || s.ownerId) || 'Unassigned')}</span>${saleArrangedBy(c, s) && saleArrangedBy(c, s) !== (s.createdByUserId || s.ownerId) ? ` · meeting arranged by <span class="font-semibold">${esc(userName(saleArrangedBy(c, s)))}</span>` : ''}</div>` : ''}
                   </div>
                   <div class="flex items-center gap-2 shrink-0 flex-wrap justify-end">
                     ${actions}
@@ -10412,22 +10827,40 @@ function bindPageHandlers() {
       .map(o => ({ id: cryptoId(), fromUserId: o.fromUserId, rate: Math.max(0, Number(o.rate || 0)) / 100, effectiveFrom: o.effectiveFrom || localDateKey(new Date()) }));
     const components = {};
     document.querySelectorAll(`[data-plan-component][data-user-id="${userId}"]`).forEach(input => { components[input.getAttribute('data-plan-component')] = !!input.checked; });
+    const tierRows = {};
+    document.querySelectorAll(`[data-tier-field][data-user-id="${userId}"]`).forEach(input => {
+      const row = input.getAttribute('data-row'); tierRows[row] = tierRows[row] || {}; tierRows[row][input.getAttribute('data-tier-field')] = input.value;
+    });
+    const draftTiers = (ui.payPlanEditorTiers || {})[userId];
+    const meetingTiers = planMeetingTiers({ meetingTiers: Object.keys(tierRows).length ? Object.values(tierRows) : (draftTiers || []) });
+    let conditionsEnabled = null;
+    document.querySelectorAll(`[data-payplan-check="conditionsEnabled"][data-user-id="${userId}"]`).forEach(input => { conditionsEnabled = !!input.checked; });
     const extraRows = {};
     document.querySelectorAll(`[data-extra-field][data-user-id="${userId}"]`).forEach(input => {
       const row = input.getAttribute('data-row'); extraRows[row] = extraRows[row] || {}; extraRows[row][input.getAttribute('data-extra-field')] = input.value;
     });
     const extras = Object.values(extraRows).filter(x => String(x.label || '').trim() && Number(x.amount) > 0)
       .map(x => ({ id: cryptoId(), label: String(x.label).trim(), amount: Math.max(0, Number(x.amount || 0)), trigger: EXTRA_BONUS_TRIGGERS[x.trigger] ? x.trigger : 'period' }));
-    const previous = payPlanFor(userId);
+    const saved = payPlanFor(userId);
+    const previous = (ui.payPlanEditorPlan || {})[userId] || saved;   // a loaded template fills in what the form does not show
+    const prevCt = planContactTarget(previous), prevCv = planConversations(previous), prevAs = planArrangedSale(previous), prevCond = planConditions(previous);
+    const condItems = fields.conditionsItems !== undefined ? String(fields.conditionsItems).split('\n').map(x => x.trim()).filter(Boolean) : prevCond.items;
     state.payPlans = state.payPlans || {};
     state.payPlans[userId] = {
       planType: 'custom',
-      components: { fixed: !!components.fixed, perMeeting: !!components.perMeeting, weeklyBonus: !!components.weeklyBonus, commission: !!components.commission },
+      components: normalizeComponents(components),
       extras,
       basePay: Math.max(0, Number(fields.basePay ?? previous.basePay ?? 0)),
       perMeeting: Math.max(0, Number(fields.perMeeting ?? previous.perMeeting ?? 0)),
+      meetingBasis: fields.meetingBasis !== undefined ? (fields.meetingBasis === 'held' ? 'held' : 'booked') : planMeetingBasis(previous),
+      meetingTiers,
       weeklyBonus: Math.max(0, Number(fields.weeklyBonus ?? previous.weeklyBonus ?? 0)),
       weeklyThreshold: Math.max(1, Number(fields.weeklyThreshold ?? previous.weeklyThreshold ?? 1)),
+      contactTarget: { target: Math.max(1, Math.round(Number(fields.ct_target ?? prevCt.target))), amount: Math.max(0, Number(fields.ct_amount ?? prevCt.amount)), mode: fields.ct_mode !== undefined ? (fields.ct_mode === 'week' ? 'week' : 'period') : prevCt.mode },
+      conversations: { amount: Math.max(0, Number(fields.cv_amount ?? prevCv.amount)), cap: Math.max(0, Number(fields.cv_cap ?? prevCv.cap)) },
+      arrangedSale: { amount: Math.max(0, Number(fields.as_amount ?? prevAs.amount)) },
+      conditions: { enabled: conditionsEnabled === null ? prevCond.enabled : conditionsEnabled, items: condItems },
+      reviews: planReviews(saved),
       commissionRate: fields.commissionRate !== undefined ? Math.max(0, Number(fields.commissionRate || 0)) / 100 : Number(previous.commissionRate || 0),
       payoutCycle: PAYOUT_CYCLES[fields.payoutCycle] ? fields.payoutCycle : 'monthly',
       payoutCycleDays: Math.max(1, Math.round(Number(fields.payoutCycleDays || 14))),
@@ -10438,7 +10871,46 @@ function bindPageHandlers() {
     if (ui.payPlanEditorOverrides) delete ui.payPlanEditorOverrides[userId];
     if (ui.payPlanEditorExtras) delete ui.payPlanEditorExtras[userId];
     if (ui.payPlanEditorComponents) delete ui.payPlanEditorComponents[userId];
+    if (ui.payPlanEditorTiers) delete ui.payPlanEditorTiers[userId];
+    if (ui.payPlanEditorPlan) delete ui.payPlanEditorPlan[userId];
     saveState(); renderPage(); toast('Pay plan saved.');
+  }));
+  // Load a ready-made plan into the editor (nothing is saved until Save plan).
+  document.querySelectorAll('[data-payplan-template]').forEach(el => el.addEventListener('change', () => {
+    const userId = el.getAttribute('data-payplan-template');
+    const template = planTemplate(el.value);
+    if (!userId || !template) return;
+    loadPayPlanTemplate(userId, el.value);
+    renderPage(); toast(`${template.label} loaded — check the amounts and press Save plan.`);
+  }));
+  document.querySelectorAll('[data-action="add-payplan-tier"]').forEach(el => el.addEventListener('click', () => {
+    const userId = el.getAttribute('data-user-id');
+    ui.payPlanEditorTiers = ui.payPlanEditorTiers || {};
+    const current = ui.payPlanEditorTiers[userId] || planMeetingTiers(payPlanFor(userId)).map(t => ({ ...t }));
+    const last = current[current.length - 1];
+    current.push({ min: last ? last.min + 2 : 6, amount: last ? last.amount * 2 : 75 });
+    ui.payPlanEditorTiers[userId] = current;
+    renderPage();
+  }));
+  document.querySelectorAll('[data-tier-field]').forEach(el => el.addEventListener('input', () => {
+    const userId = el.getAttribute('data-user-id'); const row = Number(el.getAttribute('data-row'));
+    const current = (ui.payPlanEditorTiers || {})[userId]; if (!current || !current[row]) return;
+    current[row][el.getAttribute('data-tier-field')] = Number(el.value || 0);
+  }));
+  document.querySelectorAll('[data-action="remove-payplan-tier"]').forEach(el => el.addEventListener('click', () => {
+    const userId = el.getAttribute('data-user-id'); const row = Number(el.getAttribute('data-row'));
+    ui.payPlanEditorTiers = ui.payPlanEditorTiers || {};
+    const current = ui.payPlanEditorTiers[userId] || planMeetingTiers(payPlanFor(userId)).map(t => ({ ...t }));
+    current.splice(row, 1); ui.payPlanEditorTiers[userId] = current; renderPage();
+  }));
+  // The Owner's per-period decision on the plan's conditions (Payouts page).
+  document.querySelectorAll('[data-action="save-payout-review"]').forEach(el => el.addEventListener('click', () => {
+    const userId = el.getAttribute('data-user-id'); const period = el.getAttribute('data-period');
+    if (!userId || !period || !canManagePayroll()) return;
+    const fields = {};
+    document.querySelectorAll(`[data-payout-review-field][data-user-id="${userId}"][data-period="${period}"]`).forEach(input => { fields[input.getAttribute('data-payout-review-field')] = input.value; });
+    savePayoutReview(userId, period, fields.conditions, fields.note);
+    saveState(); renderPage(); toast('Review saved.');
   }));
   document.querySelectorAll('[data-action="view-teammate-payout"]').forEach(el => el.addEventListener('click', () => {
     ui.salesPersonId = el.getAttribute('data-user-id');
@@ -11908,15 +12380,18 @@ function bindDrawerHandlers() {
       const s = (c.sales || []).find(x => x.id === el.getAttribute('data-id'));
       if (!s) return;
       const currentId = s.createdByUserId || s.ownerId || '';
+      const arrangedId = saleArrangedBy(c, s);
       openModal({
-        title: 'Reassign commission credit',
-        subtitle: `Currently credited to ${esc(userName(currentId) || 'nobody')}. This only changes who gets paid for this sale — it does not change the lead's owner.`,
+        title: 'Sale credit',
+        subtitle: `Handled by ${esc(userName(currentId).replace(' (you)', '') || 'nobody')}${arrangedId ? `, from a meeting arranged by ${esc(userName(arrangedId).replace(' (you)', ''))}` : ''}. This only changes who gets paid for this sale — it does not change the lead's owner.`,
         fields: [
-          { key:'userId', label:'Credit this sale to', type:'select', value: currentId, options: rosterUsers().map(u => ({ value:u.id, label:u.name || u.email || 'Unnamed user' })) },
+          { key:'userId', label:'Handled by (earns the commission)', type:'select', value: currentId, options: rosterUsers().map(u => ({ value:u.id, label:u.name || u.email || 'Unnamed user' })), help:'The person who took the client from first meeting through estimate and closing.' },
+          { key:'arrangedByUserId', label:'Meeting arranged by', type:'select', value: arrangedId, options: [{ value:'', label:'— not from a meeting / nobody' }, ...rosterUsers().map(u => ({ value:u.id, label:u.name || u.email || 'Unnamed user' }))], help:'Who booked the meeting this sale came from. Earns the per-sale fee when it is someone other than the handler.' },
         ],
-        submitLabel: 'Reassign',
+        submitLabel: 'Save',
         onSubmit: v => {
           if (!v.userId) { toast('Choose a teammate.'); return false; }
+          s.arrangedByUserId = v.arrangedByUserId || '';
           s.ownerId = v.userId;
           s.createdByUserId = v.userId;
           const rate = Number(payPlanFor(v.userId).commissionRate || 0);
@@ -11927,7 +12402,7 @@ function bindDrawerHandlers() {
             s.commissionAmount = Number(s.amount || 0) * s.commissionRate;
           }
           saveState(); renderContactDrawer();
-          toast(`Commission credit reassigned to ${userName(v.userId)}.`);
+          toast(`Sale handled by ${userName(v.userId).replace(' (you)', '')}${s.arrangedByUserId ? `, meeting arranged by ${userName(s.arrangedByUserId).replace(' (you)', '')}` : ''}.`);
         },
       });
     });
