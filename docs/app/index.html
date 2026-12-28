@@ -1180,6 +1180,35 @@
     .pay-condition { display:flex; gap:10px; align-items:flex-start; font-size:13px; padding:6px 0; border-top:1px solid var(--crm-line); }
     .pay-condition:first-child { border-top:0; }
     .pay-condition .ok { color:#2f7d4f; } .pay-condition .bad { color:var(--crm-ember); } .pay-condition .manual { color:var(--crm-ash); }
+    .assistant-panel { position:fixed; top:0; right:0; height:100%; width:400px; max-width:100vw; background:var(--crm-paper-soft); border-left:1px solid var(--crm-line); z-index:45; display:flex; flex-direction:column; box-shadow:-16px 0 48px rgba(15,23,42,0.10); }
+    @media (min-width:1400px) { body.assistant-open main { padding-right:400px; } }
+    @media (max-width:640px) { .assistant-panel { width:100vw; } }
+    .assistant-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:16px 18px 12px; border-bottom:1px solid var(--crm-line); background:var(--crm-surface); }
+    .assistant-body { flex:1; overflow-y:auto; padding:14px 16px; display:flex; flex-direction:column; gap:10px; }
+    .assistant-compose { display:flex; gap:8px; align-items:flex-end; padding:12px 16px 14px; border-top:1px solid var(--crm-line); background:var(--crm-surface); }
+    .assistant-compose .textarea { flex:1; resize:none; }
+    .assistant-msg { display:flex; } .assistant-msg.me { justify-content:flex-end; }
+    .assistant-bubble { max-width:92%; border-radius:14px; padding:9px 13px; font-size:13.5px; line-height:1.5; background:var(--crm-surface); border:1px solid var(--crm-line); }
+    .assistant-msg.me .assistant-bubble { background:var(--crm-accent-soft); border-color:transparent; }
+    .assistant-bubble p + p { margin-top:6px; } .assistant-bubble ul { margin:4px 0 0 18px; list-style:disc; } .assistant-bubble code { font-family:ui-monospace, monospace; font-size:12px; }
+    .assistant-note { font-size:11.5px; color:var(--crm-ash); display:flex; gap:6px; align-items:center; padding-left:4px; }
+    .assistant-note svg { width:12px; height:12px; }
+    .assistant-list { border:1px solid var(--crm-line); border-radius:12px; background:var(--crm-surface); padding:10px 12px; }
+    .assistant-list-head { display:flex; justify-content:space-between; gap:8px; font-size:13px; margin-bottom:6px; }
+    .assistant-list-row { display:flex; justify-content:space-between; gap:8px; font-size:12.5px; padding:5px 4px; border-top:1px solid var(--crm-line); }
+    .assistant-list-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+    .assistant-list-actions .btn { padding:5px 9px; font-size:12px; }
+    .assistant-pending { border:1px solid var(--crm-accent); border-radius:12px; background:var(--crm-accent-soft); padding:10px 12px; }
+    .assistant-pending.applied { border-color:var(--crm-line); background:var(--crm-surface); } .assistant-pending.skipped { opacity:.7; border-color:var(--crm-line); background:var(--crm-surface); }
+    .assistant-error { font-size:12.5px; color:var(--crm-ember); border:1px solid var(--crm-ember); border-radius:10px; padding:8px 10px; background:var(--crm-surface); }
+    .assistant-suggestions { display:flex; flex-direction:column; gap:6px; margin-top:10px; }
+    .assistant-suggestion { text-align:left; font-size:12.5px; padding:8px 11px; border:1px solid var(--crm-line); border-radius:10px; background:var(--crm-surface); cursor:pointer; }
+    .assistant-suggestion:hover { border-color:var(--crm-accent); }
+    .assistant-typing span { display:inline-block; width:6px; height:6px; border-radius:50%; background:var(--crm-ash); margin-right:3px; animation:assistant-blink 1.2s infinite; }
+    .assistant-typing span:nth-child(2) { animation-delay:.2s; } .assistant-typing span:nth-child(3) { animation-delay:.4s; }
+    @keyframes assistant-blink { 0%, 80%, 100% { opacity:.25; } 40% { opacity:1; } }
+    .assistant-list-chip { display:inline-flex; align-items:center; gap:6px; }
+    @media print { .assistant-panel { display:none; } body.assistant-open main { padding-right:0 !important; } }
     .filters-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; margin-top:12px; }
     .btn.filters-on { border-color:var(--crm-accent); box-shadow:0 0 0 3px var(--crm-accent-soft); }
     @media (max-width:640px) { .lead-row { grid-template-columns:auto minmax(0,1fr); } .lead-row .avatar, .lead-meta, .lead-row .row-quick { display:none; } }
@@ -1398,7 +1427,7 @@
 
 const STORAGE_KEY = 'lumexa_crm_state_v2';
 const CLOUD_BASE_STORAGE_KEY = 'lumexa_crm_cloud_base_v1';
-const CRM_BUILD_BADGE = 'build 2026-12-27.1';
+const CRM_BUILD_BADGE = 'build 2026-12-28.1';
 /* ----------------- time zone -----------------
    Every day, week and month boundary and every displayed time follows the workspace time zone
    (Settings → Workspace), Miami by default, so the whole team sees one calendar wherever a
@@ -3075,6 +3104,8 @@ let ui = {
   teamUsers: [],
   roster: [],
   leadsFilter: 'all',
+  assistantOpen: (() => { try { return localStorage.getItem('lumexa_assistant_open') === '1'; } catch (e) { return false; } })(),
+  assistantLoaded: false, assistantMessages: [], assistantLists: {}, assistantToolNotes: {}, assistantPending: [], assistantBusy: false, assistantError: '', assistantDraft: '', assistantListFilter: null, assistantStatus: null,
   categoryFilter: 'all',
   regionFilter: 'all',
   selectedContactIds: new Set(),
@@ -5788,9 +5819,11 @@ function renderAll() {
     <div id="drawer-root"></div>
     <div id="modal-root"></div>
     <div id="palette-root"></div>
+    <div id="assistant-root"></div>
     <div id="toast-root"></div>
   `;
   renderPage();
+  renderAssistantPanel();
   bindSidebarHandlers();
   renderSyncBadge();
   renderUpdateBanner();
@@ -6011,7 +6044,9 @@ function renderTopBar() {
           ${ui.page === 'contacts' && canViewFinancials() ? `<button data-action="export-contacts-xlsx" data-testid="btn-export-contacts-xlsx" class="btn btn-ghost">${svgIcon('sheet')} Export .xlsx</button>` : ''}
           <button data-action="new-contact" data-testid="btn-new-contact" class="btn btn-primary">${svgIcon('plus')} ${ui.page === 'projects' ? 'New project' : 'New contact'}</button>
         ` : ''}
+        ${ui.page === 'contacts' && ui.assistantListFilter ? `<span class="chip chip-brand assistant-list-chip" data-testid="assistant-list-chip">${svgIcon('sparkle')} List: ${esc(ui.assistantListFilter.title)} (${ui.assistantListFilter.ids.length}) <button type="button" data-action="clear-assistant-list" aria-label="Show all leads again" title="Show all leads again">✕</button></span>` : ''}
         <button type="button" data-action="open-palette" data-testid="btn-open-palette" class="btn btn-ghost hidden md:inline-flex" title="Jump to any lead or page (⌘K / Ctrl K)">${svgIcon('search')} <span class="kbd">⌘K</span></button>
+        ${assistantAvailable() ? `<button type="button" data-action="toggle-assistant" data-testid="btn-toggle-assistant" class="btn ${ui.assistantOpen ? 'btn-primary' : 'btn-ghost'}" title="Ask the CRM (⌘J / Ctrl J)">${svgIcon('sparkle')} Ask</button>` : ''}
         ${ui.page === 'tasks' ? '' : ''}
       </div>
     </div>
@@ -6783,7 +6818,9 @@ function sortContacts(list) {
 function filterContacts() {
   if (ui.categoryFilter && !['all','none'].includes(ui.categoryFilter) && !(state.leadCategories || []).some(cat => cat.id === ui.categoryFilter)) ui.categoryFilter = 'all';
   const q = (ui.search || '').toLowerCase().trim();
+  const listIds = ui.assistantListFilter && Array.isArray(ui.assistantListFilter.ids) ? new Set(ui.assistantListFilter.ids) : null;
   return sortContacts(visibleContacts().filter(c => {
+    if (listIds && !listIds.has(c.id)) return false;
     if (ui.statusFilter === 'Projects' && !hasProjects(c)) return false;
     if (ui.statusFilter === 'Campaigns' && !isCampaignLead(c)) return false;
     if (ui.statusFilter !== 'All' && ui.statusFilter !== 'Projects' && ui.statusFilter !== 'Campaigns' && c.status !== ui.statusFilter) return false;
@@ -8012,6 +8049,7 @@ function renderWorkspaceSettings() {
   const payrollPeople = (ui.teamUsers && ui.teamUsers.length ? ui.teamUsers : [ui.currentUser]).filter(u => u.active !== false);
   return `
     <div class="settings-grid">
+      ${renderAssistantSettingsCard()}
       ${canManagePayroll() ? `
       <section class="card p-6 settings-wide">
         <div class="text-[10px] mono uppercase tracking-[0.2em] text-ember">Team pay plans</div>
@@ -10499,6 +10537,7 @@ function handleGlobalKeydown(e) {
   const active = document.activeElement;
   const typing = !!(active && (['INPUT','TEXTAREA','SELECT'].includes(active.tagName) || active.isContentEditable));
   if ((e.metaKey || e.ctrlKey) && String(e.key).toLowerCase() === 'k') { e.preventDefault(); if (ui.paletteOpen) closeCommandPalette(); else openCommandPalette(); return; }
+  if ((e.metaKey || e.ctrlKey) && String(e.key).toLowerCase() === 'j' && assistantAvailable()) { e.preventDefault(); toggleAssistant(); return; }
   if (ui.paletteOpen) return; // the palette's own input handles its keys
   if (e.key === 'Escape') {
     const modal = document.getElementById('modal-root');
@@ -10584,6 +10623,9 @@ function bindSidebarHandlers() {
     if (a === 'close-mobile-nav')  el.addEventListener('click', () => { ui.mobileNavOpen = false; renderAll(); });
     if (a === 'toggle-nav-collapse' && !el.__navResizerBound) { el.__navResizerBound = true; bindNavResizer(); }
     if (a === 'open-palette')      el.addEventListener('click', openCommandPalette);
+    if (a === 'toggle-assistant')  el.addEventListener('click', toggleAssistant);
+    if (a === 'clear-assistant-list') el.addEventListener('click', clearAssistantListFilter);
+    if (a === 'assistant-test')    el.addEventListener('click', assistantTestConnection);
   });
 }
 
@@ -13734,6 +13776,533 @@ function openModal({ title, subtitle, fields, submitLabel = 'Save', onSubmit }) 
   if (first) setTimeout(() => first.focus(), 30);
 }
 
+/* ============================================================
+                 ASSISTANT — "Ask the CRM" side panel
+   The CRM page owns the data and the tools. A question goes to the `assistant` Edge Function
+   (which adds the system prompt and the Claude API key), Claude answers or asks for a tool, the
+   page runs the tool against the leads this person can see and sends the result back, until
+   Claude is done. Reading tools run at once; writing tools only propose a change — the panel
+   shows a card and the change is applied when the user confirms it.
+   ============================================================ */
+const ASSISTANT_MAX_ITERATIONS = 8;
+const ASSISTANT_LIST_LIMIT = 200;
+const ASSISTANT_WRITE_ROLES = ['owner', 'manager', 'boss'];
+function assistantAvailable() { return !!(cloudMode() || (typeof window !== 'undefined' && window.LUMEXA_ASSISTANT_URL)); }
+function assistantCanWrite(tool) {
+  if (!tool.write) return true;
+  if (tool.managerOnly) return ASSISTANT_WRITE_ROLES.includes(ui.currentUser?.role);
+  return !!ui.currentUser;
+}
+function assistantStorageKey() { return `lumexa_assistant_${ui.currentUser?.id || 'anon'}`; }
+function assistantLoad() {
+  if (ui.assistantLoaded) return;
+  ui.assistantLoaded = true;
+  try {
+    const raw = sessionStorage.getItem(assistantStorageKey());
+    const saved = raw ? JSON.parse(raw) : null;
+    if (saved && Array.isArray(saved.messages)) { ui.assistantMessages = saved.messages; ui.assistantLists = saved.lists || {}; ui.assistantToolNotes = saved.notes || {}; }
+  } catch (e) { /* ignore */ }
+}
+function assistantSave() {
+  try { sessionStorage.setItem(assistantStorageKey(), JSON.stringify({ messages: ui.assistantMessages, lists: ui.assistantLists, notes: ui.assistantToolNotes })); } catch (e) { /* ignore */ }
+}
+function assistantReset() {
+  ui.assistantMessages = []; ui.assistantLists = {}; ui.assistantToolNotes = {}; ui.assistantPending = []; ui.assistantError = '';
+  assistantSave();
+}
+/* ---- lead helpers the tools share ---- */
+function assistantOwnerIdFor(value) {
+  const v = String(value || '').trim().toLowerCase();
+  if (!v) return null;
+  if (v === 'me' || v === 'mine' || v === 'my') return ui.currentUser?.id || '';
+  if (v === 'unassigned' || v === 'nobody' || v === 'none') return '';
+  const u = rosterUser(value) || resolveRosterUser(value);
+  return u ? u.id : null;
+}
+function assistantLastTouch(c) {
+  let last = '';
+  for (const l of (c.calls || [])) { const t = String(l?.timestamp || ''); if (t > last) last = t; }
+  for (const m of (c.meetings || [])) { const t = String(m?.scheduledOn || ''); if (meetingOutcome(m) === 'completed' && t > last) last = t; }
+  return last;
+}
+function assistantLeadRow(c) {
+  const a = (c.addresses || [])[0] || null;
+  const owner = currentOwnerId(c);
+  const last = assistantLastTouch(c);
+  return {
+    id: c.id, name: c.name || '', company: c.company || '', status: c.status || '', type: c.leadType || 'Lead',
+    owner: owner ? userName(owner).replace(' (you)', '') : 'Unassigned',
+    city: a ? (a.city || '') : '', state: a ? (a.state || '') : '', zip: a ? (a.zip || '') : '',
+    phone: c.phone || '', email: c.email || '',
+    category: leadCategoryName(c.category) || '', tags: (c.tags || []).slice(0, 6),
+    lastContact: last ? localDateKey(last) : '', daysSinceContact: last ? dateKeyDiff(localDateKey(last), localDateKey(new Date())) : null,
+    nextActionDue: c.nextActionDue || '', nextStep: c.nextStep || '',
+  };
+}
+function assistantPlaceText(c) {
+  return [(c.addresses || []).map(a => `${a.city || ''} ${a.state || ''} ${a.zip || ''}`).join(' '), c.region || '', c.regionNote || '', c.company || '', c.notes || ''].join(' ').toLowerCase();
+}
+// Cities and zip prefixes describe the same area, so a lead matches when either does; a state,
+// when given, must match as well (so "Boca Raton, FL" never picks up a Boca in another state).
+function assistantMatchesPlace(c, cities, states, zipPrefixes) {
+  const addrs = c.addresses || [];
+  const cityHit = cities.length && (addrs.some(a => cities.some(x => String(a.city || '').toLowerCase().trim() === x)) || cities.some(x => x && assistantPlaceText(c).includes(x)));
+  const zipHit = zipPrefixes.length && addrs.some(a => zipPrefixes.some(x => String(a.zip || '').startsWith(x)));
+  const placeOk = (!cities.length && !zipPrefixes.length) || cityHit || zipHit;
+  const stateOk = !states.length || addrs.some(a => states.some(x => String(a.state || '').toLowerCase().trim() === x));
+  return !!(placeOk && stateOk);
+}
+function assistantSearchLeads(input) {
+  const q = String(input.text || '').toLowerCase().trim();
+  const cities = (input.cities || []).map(x => String(x || '').toLowerCase().trim()).filter(Boolean);
+  const states = (input.states || []).map(x => String(x || '').toLowerCase().trim()).filter(Boolean);
+  const zips = (input.zip_prefixes || []).map(x => String(x || '').trim()).filter(Boolean);
+  const statuses = (input.statuses || []).map(x => String(x || '').toLowerCase());
+  const ownerId = input.owner !== undefined && input.owner !== null && input.owner !== '' ? assistantOwnerIdFor(input.owner) : undefined;
+  if (ownerId === null) return { error: `No teammate called "${input.owner}". Use team_roster to see names.` };
+  const tag = String(input.tag || '').toLowerCase().trim();
+  const category = String(input.category || '').toLowerCase().trim();
+  const stage = String(input.stage || '').toLowerCase().trim();
+  const today = localDateKey(new Date());
+  const rows = [];
+  for (const c of visibleContacts()) {
+    if (isBlankContact(c)) continue;
+    if (statuses.length && !statuses.includes(String(c.status || '').toLowerCase())) continue;
+    if (input.lead_type && String(c.leadType || 'Lead').toLowerCase() !== String(input.lead_type).toLowerCase()) continue;
+    if (ownerId !== undefined && currentOwnerId(c) !== ownerId) continue;
+    if (tag && !(c.tags || []).some(t => String(t).toLowerCase() === tag)) continue;
+    if (category && leadCategoryName(c.category).toLowerCase() !== category) continue;
+    if (stage && !contactProjects(c).some(p => String(p.stage || '').toLowerCase() === stage)) continue;
+    if (input.has_meeting === true && !(c.meetings || []).length) continue;
+    if (input.has_meeting === false && (c.meetings || []).length) continue;
+    if (input.created_after && localDateKey(c.createdAt) < input.created_after) continue;
+    if (input.created_before && localDateKey(c.createdAt) > input.created_before) continue;
+    if (!assistantMatchesPlace(c, cities, states, zips)) continue;
+    const row = assistantLeadRow(c);
+    if (input.min_days_since_contact != null) {
+      if (row.daysSinceContact === null) { if (input.include_never_contacted === false) continue; }
+      else if (row.daysSinceContact < Number(input.min_days_since_contact)) continue;
+    }
+    if (input.max_days_since_contact != null && (row.daysSinceContact === null || row.daysSinceContact > Number(input.max_days_since_contact))) continue;
+    if (input.follow_up_due === true && !(c.nextActionDue && c.nextActionDue <= today)) continue;
+    if (q) {
+      const hay = [c.name, c.company, c.email, c.phone, c.pointOfContact, c.notes, c.campaignName, c.regionNote, ...(c.tags || []), ...contactProjects(c).map(p => p.name), ...(c.addresses || []).map(addressOneLine)].map(x => String(x || '').toLowerCase()).join(' | ');
+      if (!hay.includes(q)) continue;
+    }
+    rows.push(row);
+  }
+  const sortKey = input.sort === 'recent_contact' ? (r => r.lastContact || '') : (r => (r.name || r.company).toLowerCase());
+  rows.sort((a, b) => input.sort === 'recent_contact' ? String(sortKey(b)).localeCompare(String(sortKey(a))) : String(sortKey(a)).localeCompare(String(sortKey(b))));
+  const limit = Math.min(ASSISTANT_LIST_LIMIT, Math.max(1, Math.round(Number(input.limit || 50))));
+  return { count: rows.length, returned: Math.min(rows.length, limit), truncated: rows.length > limit, leads: rows.slice(0, limit) };
+}
+function assistantListPlaces() {
+  const cities = new Map(), zips = new Map(), statesMap = new Map();
+  let withAddress = 0;
+  for (const c of visibleContacts()) {
+    if (isBlankContact(c)) continue;
+    const addrs = c.addresses || [];
+    if (addrs.length) withAddress++;
+    const seen = new Set();
+    for (const a of addrs) {
+      const city = String(a.city || '').trim(), st = String(a.state || '').trim().toUpperCase(), zip = String(a.zip || '').trim();
+      const key = city ? `${city}|${st}` : '';
+      if (key && !seen.has(key)) { seen.add(key); cities.set(key, (cities.get(key) || 0) + 1); }
+      if (zip.length >= 3) zips.set(zip.slice(0, 3), (zips.get(zip.slice(0, 3)) || 0) + 1);
+      if (st) statesMap.set(st, (statesMap.get(st) || 0) + 1);
+    }
+  }
+  const top = (m, n) => [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, n);
+  return {
+    leads_with_address: withAddress, leads_total: visibleContacts().filter(c => !isBlankContact(c)).length,
+    cities: top(cities, 150).map(([k, n]) => { const [city, st] = k.split('|'); return { city, state: st, leads: n }; }),
+    zip_prefixes: top(zips, 60).map(([k, n]) => ({ prefix: k, leads: n })),
+    states: top(statesMap, 30).map(([k, n]) => ({ state: k, leads: n })),
+    note: 'Many leads have no address; their city may appear only in notes or the company name. search_leads with cities also matches those words in notes, region note and company.',
+  };
+}
+function assistantGetLead(id) {
+  const c = getContact(id) || visibleContacts().find(x => (x.name || '').toLowerCase() === String(id || '').toLowerCase());
+  if (!c || !visibleContacts().includes(c)) return { error: 'No such lead in the leads you can see.' };
+  const row = assistantLeadRow(c);
+  const out = { ...row, pointOfContact: c.pointOfContact || '', role: c.role || '', website: c.website || '', leadSource: c.leadSource || '', campaign: c.campaignName || '', region: regionLabel(c), regionNote: c.regionNote || '', notes: c.notes || '', createdAt: localDateKey(c.createdAt), statusReason: c.statusReason || '',
+    addresses: (c.addresses || []).map(a => ({ label: a.label || '', address: addressOneLine(a) })),
+    projects: contactProjects(c).map(p => ({ id: p.id, name: projectName(c, p), stage: p.stage, labels: p.labels || [], nextStep: p.nextStep || '', nextActionDue: p.nextActionDue || '' })),
+    recentActivity: (c.calls || []).slice().sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || ''))).slice(0, 8).map(l => ({ on: localDateKey(l.timestamp), channel: l.channel || 'call', direction: l.direction || 'outgoing', outcome: l.outcome || '', valuable: !!l.valuableConversation, notes: String(l.notes || '').slice(0, 300) })),
+    meetings: (c.meetings || []).slice().sort((a, b) => String(b.scheduledOn || '').localeCompare(String(a.scheduledOn || ''))).slice(0, 8).map(m => ({ on: m.scheduledOn ? fmtDateTime(m.scheduledOn) : '', type: m.type || '', agenda: m.agenda || '', outcome: meetingOutcome(m) || 'upcoming', bookedBy: userName(m.createdByUserId).replace(' (you)', '') })),
+  };
+  if (canViewFinancials()) out.estimates = (c.sales || []).map(s => ({ id: s.id, description: s.description || 'Estimate', amount: Number(s.amount || 0), status: saleStatusLabel(s), paidPercent: salePaidPercent(s), date: s.date || '' }));
+  return out;
+}
+function assistantListMeetings(input) {
+  const from = input.from || localDateKey(new Date()), to = input.to || shiftDateKey(from, 14);
+  const ownerId = input.owner ? assistantOwnerIdFor(input.owner) : undefined;
+  if (ownerId === null) return { error: `No teammate called "${input.owner}".` };
+  const visibleIds = new Set(visibleContacts().map(c => c.id));
+  const rows = allMeetings().filter(m => visibleIds.has(m.contactId) && m.scheduledOn && localDateKey(m.scheduledOn) >= from && localDateKey(m.scheduledOn) <= to && (ownerId === undefined || m.createdByUserId === ownerId || m.ownerId === ownerId))
+    .sort((a, b) => String(a.scheduledOn).localeCompare(String(b.scheduledOn)))
+    .map(m => ({ leadId: m.contactId, lead: m.contactName, when: fmtDateTime(m.scheduledOn), type: m.type || '', agenda: m.agenda || '', outcome: meetingOutcome(m) || 'upcoming', bookedBy: userName(m.createdByUserId).replace(' (you)', '') }));
+  return { from, to, count: rows.length, meetings: rows.slice(0, 100) };
+}
+function assistantPipelineSummary() {
+  const leads = visibleContacts().filter(c => !isBlankContact(c));
+  const byStatus = {}; for (const c of leads) byStatus[c.status || '—'] = (byStatus[c.status || '—'] || 0) + 1;
+  const byStage = {}; for (const c of leads) for (const p of contactProjects(c)) byStage[p.stage || '—'] = (byStage[p.stage || '—'] || 0) + 1;
+  const byOwner = {}; for (const c of leads) { const o = currentOwnerId(c); const n = o ? userName(o).replace(' (you)', '') : 'Unassigned'; byOwner[n] = (byOwner[n] || 0) + 1; }
+  const today = localDateKey(new Date());
+  const out = { brand: activeBrand(), leads: leads.length, byStatus, byStage, byOwner, followUpsDue: leads.filter(c => c.nextActionDue && c.nextActionDue <= today).length, neverContacted: leads.filter(c => !assistantLastTouch(c)).length };
+  if (canViewFinancials()) {
+    const sales = allSales().filter(s => leads.some(c => c.id === s.contactId));
+    out.estimatesOut = sales.filter(s => s.status === 'pending').length;
+    out.estimatesOutValue = round2(sales.filter(s => s.status === 'pending').reduce((a, s) => a + Number(s.amount || 0), 0));
+    out.awaitingBalance = sales.filter(s => s.status === 'partial').length;
+  }
+  return out;
+}
+function assistantPayoutSummary(input) {
+  const userId = input.user ? assistantOwnerIdFor(input.user) : (ui.currentUser?.id || '');
+  if (!userId) return { error: `No teammate called "${input.user}".` };
+  if (userId !== ui.currentUser?.id && !canManagePayroll()) return { error: 'Only the Owner can see other people\'s payouts.' };
+  const key = input.period || currentPayoutPeriodKey(userId);
+  const p = computePayout(key, userId);
+  return { user: userName(userId).replace(' (you)', ''), period: p.label, paidOn: p.paidOn, total: p.total, withheld: p.withheld, conditionsMet: p.conditions.enabled ? p.conditions.met : null,
+    parts: { fixed: p.base, meetings: p.meetingsPay, meetingBonus: p.tierBonus, weeklyBonus: p.bonus, contactTarget: p.contactBonus, conversations: p.conversationsPay, commission: p.commission, arrangedSales: p.arrangedPay, extras: p.extrasTotal, overrides: p.overrideTotal },
+    counts: { meetings: p.meetingsCount, meetingBasis: p.meetingBasis, conversations: p.conversationsCount, contactWeeksHit: p.contactHits, contactWeeks: p.contactWeeks.length, paymentsOnSalesHandled: p.salesList.length },
+    plan: planSentences(p.plan), otherPeriods: payoutPeriodKeys(userId).slice(0, 8) };
+}
+/* ---- write tools: build a proposal; apply() runs after the user confirms ---- */
+function assistantPickLeads(ids) {
+  const visible = visibleContacts();
+  const out = []; const missing = [];
+  for (const id of (ids || [])) { const c = visible.find(x => x.id === id); if (c) out.push(c); else missing.push(id); }
+  return { leads: out, missing };
+}
+function assistantStampNote(text) { return `[${fmtUtcDate(localDateKey(new Date()))} · ${(ui.currentUser?.name || 'CRM').replace(' (you)', '')} via assistant] ${text}`; }
+const ASSISTANT_TOOLS = [
+  { name: 'list_places', description: 'Which cities, states and 3-digit zip prefixes appear on the leads this person can see, with counts. Call this before an "area" or city question so you can include neighbouring places.', input_schema: { type: 'object', properties: {}, additionalProperties: false }, run: () => assistantListPlaces() },
+  { name: 'search_leads', description: 'Find leads. Every filter is optional and they combine (AND). cities and zip_prefixes describe one area: a lead matches when its address city is in cities OR its zip starts with one of zip_prefixes (cities also match words in notes, region note and company); states, when given, must match too. Set want_list true when the user asked for a list so the CRM shows it as a list they can open, tag or export; give it a short list_title.',
+    input_schema: { type: 'object', properties: {
+      text: { type: 'string', description: 'Free text matched against name, company, email, phone, notes, tags, projects, addresses' },
+      cities: { type: 'array', items: { type: 'string' } }, states: { type: 'array', items: { type: 'string' }, description: 'Two-letter codes, e.g. FL' }, zip_prefixes: { type: 'array', items: { type: 'string' }, description: 'e.g. ["334", "333"]' },
+      statuses: { type: 'array', items: { type: 'string', enum: ['Hot', 'Warm', 'Cold', 'On Hold', 'Inactive'] } }, lead_type: { type: 'string', enum: ['Lead', 'Project'] },
+      owner: { type: 'string', description: 'Teammate name, "me" or "unassigned"' }, tag: { type: 'string' }, category: { type: 'string' }, stage: { type: 'string', description: 'Project stage, e.g. Estimate sent' },
+      has_meeting: { type: 'boolean' }, follow_up_due: { type: 'boolean', description: 'Only leads whose follow-up is due today or overdue' },
+      min_days_since_contact: { type: 'integer' }, max_days_since_contact: { type: 'integer' }, include_never_contacted: { type: 'boolean', description: 'With min_days_since_contact: also include leads never contacted (default true)' },
+      created_after: { type: 'string', description: 'YYYY-MM-DD' }, created_before: { type: 'string', description: 'YYYY-MM-DD' },
+      sort: { type: 'string', enum: ['name', 'recent_contact'] }, limit: { type: 'integer', description: 'Default 50, max 200' },
+      want_list: { type: 'boolean' }, list_title: { type: 'string' },
+    }, additionalProperties: false },
+    run: (input, meta) => { const r = assistantSearchLeads(input); if (!r.error && input.want_list) { ui.assistantLists[meta.toolUseId] = { title: String(input.list_title || 'Leads').slice(0, 80), ids: r.leads.map(l => l.id), count: r.count, createdAt: new Date().toISOString() }; } return r; } },
+  { name: 'get_lead', description: 'Everything about one lead: contact details, addresses, projects, recent activity, meetings and (when allowed) estimates. Pass the id from search_leads, or an exact name.', input_schema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false }, run: (input) => assistantGetLead(input.id) },
+  { name: 'list_meetings', description: 'Meetings between two dates (default: the next 14 days), optionally for one teammate.', input_schema: { type: 'object', properties: { from: { type: 'string', description: 'YYYY-MM-DD' }, to: { type: 'string', description: 'YYYY-MM-DD' }, owner: { type: 'string' } }, additionalProperties: false }, run: (input) => assistantListMeetings(input) },
+  { name: 'pipeline_summary', description: 'Counts for the current brand: leads by status, projects by stage, leads by owner, follow-ups due, never-contacted leads, estimates out.', input_schema: { type: 'object', properties: {}, additionalProperties: false }, run: () => assistantPipelineSummary() },
+  { name: 'team_roster', description: 'The team: names and roles.', input_schema: { type: 'object', properties: {}, additionalProperties: false }, run: () => ({ me: ui.currentUser?.name || '', users: rosterUsers().map(u => ({ id: u.id, name: u.name || u.email || '', role: roleLabel(u.role) })) }) },
+  { name: 'payout_summary', description: 'A payout period for a teammate (own payouts for everyone; others only for the Owner). period is a key from otherPeriods, default the current one.', input_schema: { type: 'object', properties: { user: { type: 'string' }, period: { type: 'string' } }, additionalProperties: false }, run: (input) => assistantPayoutSummary(input) },
+  { name: 'tag_leads', write: true, description: 'Propose adding a tag to leads (the user confirms in the CRM). Use the ids from search_leads. Good for turning a list into something the team can filter by.', input_schema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' } }, tag: { type: 'string' } }, required: ['ids', 'tag'], additionalProperties: false },
+    preview: (input, picked) => `Tag ${picked.leads.length} lead${picked.leads.length === 1 ? '' : 's'} with “${String(input.tag).trim()}”`,
+    apply: (input, picked) => { const tag = String(input.tag).trim().slice(0, 40); let n = 0; for (const c of picked.leads) { c.tags = Array.isArray(c.tags) ? c.tags : []; if (!c.tags.includes(tag)) { c.tags.push(tag); n++; } } return `Tagged ${n} lead${n === 1 ? '' : 's'} with “${tag}”.`; } },
+  { name: 'assign_owner', write: true, managerOnly: true, description: 'Propose assigning leads to a teammate (Owner / Manager / Boss only; the user confirms).', input_schema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' } }, owner: { type: 'string', description: 'Teammate name or "unassigned"' } }, required: ['ids', 'owner'], additionalProperties: false },
+    validate: (input) => assistantOwnerIdFor(input.owner) === null ? `No teammate called "${input.owner}".` : '',
+    preview: (input, picked) => `Assign ${picked.leads.length} lead${picked.leads.length === 1 ? '' : 's'} to ${assistantOwnerIdFor(input.owner) ? userName(assistantOwnerIdFor(input.owner)).replace(' (you)', '') : 'nobody (unassigned)'}`,
+    apply: (input, picked) => { const id = assistantOwnerIdFor(input.owner) || ''; for (const c of picked.leads) reassignContactOwner(c, id); return `Assigned ${picked.leads.length} lead${picked.leads.length === 1 ? '' : 's'} to ${id ? userName(id).replace(' (you)', '') : 'nobody'}.`; } },
+  { name: 'set_status', write: true, description: 'Propose changing the status of leads (the user confirms).', input_schema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' } }, status: { type: 'string', enum: ['Hot', 'Warm', 'Cold', 'On Hold', 'Inactive'] }, reason: { type: 'string' } }, required: ['ids', 'status'], additionalProperties: false },
+    preview: (input, picked) => `Mark ${picked.leads.length} lead${picked.leads.length === 1 ? '' : 's'} as ${input.status}`,
+    apply: (input, picked) => { for (const c of picked.leads) { if (c.status === input.status) continue; c.status = input.status; if (input.reason) c.statusReason = String(input.reason).slice(0, 200); c.statusHistory = c.statusHistory || []; c.statusHistory.push({ status: input.status, changedAt: new Date().toISOString() }); } return `Marked ${picked.leads.length} lead${picked.leads.length === 1 ? '' : 's'} as ${input.status}.`; } },
+  { name: 'add_note', write: true, description: 'Propose adding a dated note to a lead (the user confirms).', input_schema: { type: 'object', properties: { id: { type: 'string' }, note: { type: 'string' } }, required: ['id', 'note'], additionalProperties: false },
+    ids: (input) => [input.id],
+    preview: (input, picked) => `Add a note to ${picked.leads[0] ? (picked.leads[0].name || picked.leads[0].company) : 'the lead'}: “${String(input.note).slice(0, 120)}”`,
+    apply: (input, picked) => { const c = picked.leads[0]; const line = assistantStampNote(String(input.note).trim()); c.notes = c.notes ? `${c.notes}\n\n${line}` : line; return `Note added to ${c.name || c.company}.`; } },
+  { name: 'set_follow_up', write: true, description: 'Propose a follow-up date and next step on leads (the user confirms).', input_schema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' } }, date: { type: 'string', description: 'YYYY-MM-DD' }, next_step: { type: 'string' } }, required: ['ids', 'date'], additionalProperties: false },
+    validate: (input) => /^\d{4}-\d{2}-\d{2}$/.test(String(input.date || '')) ? '' : 'date must be YYYY-MM-DD',
+    preview: (input, picked) => `Set a follow-up on ${picked.leads.length} lead${picked.leads.length === 1 ? '' : 's'} for ${fmtUtcDate(input.date)}${input.next_step ? ` — “${String(input.next_step).slice(0, 80)}”` : ''}`,
+    apply: (input, picked) => { for (const c of picked.leads) { c.nextActionDue = input.date; if (input.next_step) c.nextStep = String(input.next_step).slice(0, 200); } return `Follow-up set for ${fmtUtcDate(input.date)} on ${picked.leads.length} lead${picked.leads.length === 1 ? '' : 's'}.`; } },
+  { name: 'trash_leads', write: true, managerOnly: true, description: 'Propose moving leads to the Trash (restorable for 30 days; Owner / Manager / Boss only; the user confirms).', input_schema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' } } }, required: ['ids'], additionalProperties: false },
+    preview: (input, picked) => `Move ${picked.leads.length} lead${picked.leads.length === 1 ? '' : 's'} to the Trash (restorable for 30 days)`,
+    apply: (input, picked) => { const entries = trashContacts(picked.leads); return `Moved ${entries.length} lead${entries.length === 1 ? '' : 's'} to the Trash.`; } },
+];
+function assistantToolDefs() { return ASSISTANT_TOOLS.filter(assistantCanWrite).map(t => ({ name: t.name, description: t.description, input_schema: t.input_schema })); }
+function assistantRunTool(block) {
+  const tool = ASSISTANT_TOOLS.find(t => t.name === block.name);
+  if (!tool) return { tool_use_id: block.id, type: 'tool_result', is_error: true, content: `Unknown tool ${block.name}` };
+  const input = block.input && typeof block.input === 'object' ? block.input : {};
+  try {
+    if (!tool.write) {
+      const result = tool.run(input, { toolUseId: block.id });
+      ui.assistantToolNotes[block.id] = assistantToolNote(tool, input, result);
+      return { type: 'tool_result', tool_use_id: block.id, content: JSON.stringify(result), is_error: !!(result && result.error) };
+    }
+    if (!assistantCanWrite(tool)) return { type: 'tool_result', tool_use_id: block.id, is_error: true, content: 'This person\'s role cannot make that change.' };
+    const invalid = tool.validate ? tool.validate(input) : '';
+    if (invalid) return { type: 'tool_result', tool_use_id: block.id, is_error: true, content: invalid };
+    const picked = assistantPickLeads(tool.ids ? tool.ids(input) : input.ids);
+    if (!picked.leads.length) return { type: 'tool_result', tool_use_id: block.id, is_error: true, content: 'None of those ids are leads this person can see.' };
+    const preview = tool.preview(input, picked);
+    ui.assistantPending.push({ id: block.id, name: tool.name, input, preview, count: picked.leads.length, missing: picked.missing.length, status: 'pending' });
+    ui.assistantToolNotes[block.id] = `Proposed: ${preview}`;
+    return { type: 'tool_result', tool_use_id: block.id, content: `Proposed to the user: "${preview}"${picked.missing.length ? ` (${picked.missing.length} id(s) not found and left out)` : ''}. Waiting for their confirmation in the CRM; it has NOT been applied yet.` };
+  } catch (e) {
+    return { type: 'tool_result', tool_use_id: block.id, is_error: true, content: `Tool failed: ${e.message}` };
+  }
+}
+function assistantToolNote(tool, input, result) {
+  if (result && result.error) return `${tool.name}: ${result.error}`;
+  if (tool.name === 'search_leads') return `Searched leads · ${result.count} found${input.cities && input.cities.length ? ` · ${input.cities.join(', ')}` : ''}${input.statuses && input.statuses.length ? ` · ${input.statuses.join('/')}` : ''}`;
+  if (tool.name === 'list_places') return `Looked at ${result.cities.length} cities and ${result.zip_prefixes.length} zip areas`;
+  if (tool.name === 'get_lead') return `Opened ${result.name || result.company || 'a lead'}`;
+  if (tool.name === 'list_meetings') return `Meetings ${result.from} – ${result.to} · ${result.count}`;
+  if (tool.name === 'pipeline_summary') return `Pipeline summary · ${result.leads} leads`;
+  if (tool.name === 'team_roster') return 'Checked the team';
+  if (tool.name === 'payout_summary') return `Payout · ${result.user} · ${result.period}`;
+  return tool.name;
+}
+function assistantApplyPending(id, approve) {
+  const p = (ui.assistantPending || []).find(x => x.id === id);
+  if (!p || p.status !== 'pending') return '';
+  const tool = ASSISTANT_TOOLS.find(t => t.name === p.name);
+  if (!approve) { p.status = 'skipped'; ui.assistantToolNotes[id] = `Skipped: ${p.preview}`; return `Skipped: ${p.preview}`; }
+  const picked = assistantPickLeads(tool.ids ? tool.ids(p.input) : p.input.ids);
+  const message = tool.apply(p.input, picked);
+  p.status = 'applied'; p.result = message;
+  ui.assistantToolNotes[id] = `Applied: ${message}`;
+  saveState(); invalidateDerivedCaches();
+  return message;
+}
+/* ---- transport + loop ---- */
+async function assistantEndpoint() {
+  if (typeof window !== 'undefined' && window.LUMEXA_ASSISTANT_URL) return { url: window.LUMEXA_ASSISTANT_URL, headers: {} };
+  if (!cloudMode()) return null;
+  const session = await cloudBackend().auth.session();
+  if (!session || !session.access_token) throw new Error('Sign in again to use the assistant.');
+  return { url: `${CLOUD.url}/functions/v1/assistant`, headers: { apikey: CLOUD.key, Authorization: `Bearer ${session.access_token}` } };
+}
+async function assistantRequest(body) {
+  const ep = await assistantEndpoint();
+  if (!ep) throw new Error('The assistant needs the cloud edition.');
+  let response;
+  try { response = await fetch(ep.url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...ep.headers }, body: JSON.stringify(body) }); }
+  catch (e) { throw new Error('The assistant function could not be reached. Is it deployed in Supabase?'); }
+  let data = {};
+  try { data = await response.json(); } catch (e) { data = {}; }
+  if (!response.ok) throw new Error(data.error || (response.status === 404 ? 'The assistant function is not deployed yet (Supabase → Edge Functions → assistant).' : `Request failed (${response.status})`));
+  return data;
+}
+function assistantContext() {
+  return { today: localDateKey(new Date()), timeZone: crmTimeZone(), brand: activeBrand(), page: ui.page, extra: `The user is looking at the ${activeBrand() === 'velum' ? 'Velum Design' : 'Lumexa'} brand${ui.leadsFilter && ui.leadsFilter !== 'all' ? `, leads filter "${ui.leadsFilter}"` : ''}. Lead ids look like random strings; always use them from tool results.` };
+}
+async function assistantSend(text) {
+  const clean = String(text || '').trim();
+  if (!clean || ui.assistantBusy) return;
+  assistantLoad();
+  ui.assistantError = '';
+  ui.assistantMessages.push({ role: 'user', content: clean });
+  ui.assistantBusy = true; renderAssistantPanel();
+  try {
+    for (let i = 0; i < ASSISTANT_MAX_ITERATIONS; i++) {
+      const data = await assistantRequest({ messages: ui.assistantMessages, tools: assistantToolDefs(), context: assistantContext() });
+      const content = Array.isArray(data.content) ? data.content : [];
+      ui.assistantMessages.push({ role: 'assistant', content });
+      if (data.stop_reason === 'refusal') { ui.assistantError = 'Claude declined that request.'; break; }
+      if (data.stop_reason === 'max_tokens') { ui.assistantError = 'The answer was cut short. Ask for less at once.'; break; }
+      if (data.stop_reason !== 'tool_use') break;
+      const calls = content.filter(b => b && b.type === 'tool_use');
+      if (!calls.length) break;
+      const results = calls.map(assistantRunTool);
+      ui.assistantMessages.push({ role: 'user', content: results });
+      assistantSave(); renderAssistantPanel();
+    }
+  } catch (e) {
+    ui.assistantError = e.message || String(e);
+    // Never leave a dangling tool_use without a result: drop the half-finished turn so the next
+    // message starts clean.
+    const last = ui.assistantMessages[ui.assistantMessages.length - 1];
+    if (last && last.role === 'assistant' && Array.isArray(last.content) && last.content.some(b => b.type === 'tool_use')) ui.assistantMessages.pop();
+  } finally {
+    ui.assistantBusy = false;
+    assistantSave(); renderAssistantPanel();
+  }
+}
+/* ---- panel ---- */
+function assistantMarkdown(text) {
+  const lines = String(text || '').split('\n');
+  const out = []; let list = null;
+  const inline = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/`([^`]+)`/g, '<code>$1</code>');
+  for (const line of lines) {
+    const m = line.match(/^\s*(?:[-*•]|\d+[.)])\s+(.*)$/);
+    if (m) { if (!list) { list = []; } list.push(`<li>${inline(m[1])}</li>`); continue; }
+    if (list) { out.push(`<ul>${list.join('')}</ul>`); list = null; }
+    if (line.trim()) out.push(`<p>${inline(line)}</p>`);
+  }
+  if (list) out.push(`<ul>${list.join('')}</ul>`);
+  return out.join('');
+}
+function assistantListCardHtml(toolUseId) {
+  const list = ui.assistantLists[toolUseId];
+  if (!list) return '';
+  const rows = list.ids.map(getContact).filter(Boolean);
+  const shown = rows.slice(0, 12);
+  return `
+    <div class="assistant-list" data-testid="assistant-list-${esc(toolUseId)}">
+      <div class="assistant-list-head"><strong>${esc(list.title)}</strong><span class="text-ash">${list.count} lead${list.count === 1 ? '' : 's'}${list.count > list.ids.length ? ` · first ${list.ids.length} shown` : ''}</span></div>
+      <div class="assistant-list-rows">
+        ${shown.map(c => { const a = (c.addresses || [])[0]; return `<div class="assistant-list-row row-hover cursor-pointer" data-action="open-contact" data-id="${esc(c.id)}"><span class="truncate"><strong>${esc(c.name || c.company || 'Unnamed')}</strong>${c.company && c.company !== c.name ? ` <span class="text-ash">· ${esc(c.company)}</span>` : ''}</span><span class="text-ash text-xs shrink-0">${esc([a && a.city, c.status].filter(Boolean).join(' · '))}</span></div>`; }).join('')}
+        ${rows.length > shown.length ? `<div class="text-xs text-ash px-1 pt-1">…and ${rows.length - shown.length} more. Open the list to see everyone.</div>` : ''}
+      </div>
+      <div class="assistant-list-actions">
+        <button class="btn btn-ghost" data-action="assistant-open-list" data-list="${esc(toolUseId)}" data-testid="btn-assistant-open-list">${svgIcon('users')} Open in Leads</button>
+        <button class="btn btn-ghost" data-action="assistant-export-list" data-list="${esc(toolUseId)}">${svgIcon('sheet')} Export .xlsx</button>
+        <button class="btn btn-ghost" data-action="assistant-tag-list" data-list="${esc(toolUseId)}">${svgIcon('star')} Tag these</button>
+      </div>
+    </div>`;
+}
+function assistantPendingCardHtml(p) {
+  const tone = p.status === 'applied' ? 'chip-paid' : (p.status === 'skipped' ? 'chip-inactive' : 'chip-ghost');
+  return `
+    <div class="assistant-pending ${p.status}" data-testid="assistant-pending-${esc(p.id)}">
+      <div class="flex items-start justify-between gap-2"><div><div class="text-[10px] mono uppercase tracking-[0.2em] text-ash">Change proposed</div><div class="text-sm mt-1">${esc(p.preview)}${p.missing ? ` <span class="text-ash">(${p.missing} not found)</span>` : ''}</div></div><span class="chip ${tone}">${p.status === 'pending' ? 'Waiting for you' : (p.status === 'applied' ? 'Applied' : 'Skipped')}</span></div>
+      ${p.status === 'pending' ? `<div class="flex gap-2 mt-2"><button class="btn btn-primary" data-action="assistant-approve" data-pending="${esc(p.id)}" data-testid="btn-assistant-approve-${esc(p.id)}">Apply</button><button class="btn btn-ghost" data-action="assistant-skip" data-pending="${esc(p.id)}">Skip</button></div>` : (p.result ? `<div class="text-xs text-ash mt-1">${esc(p.result)}</div>` : '')}
+    </div>`;
+}
+function assistantTranscriptHtml() {
+  const parts = [];
+  for (const m of ui.assistantMessages) {
+    if (m.role === 'user') {
+      if (typeof m.content === 'string') { parts.push(`<div class="assistant-msg me"><div class="assistant-bubble">${assistantMarkdown(m.content)}</div></div>`); continue; }
+      // tool results: already shown as notes under the assistant turn
+      continue;
+    }
+    const blocks = Array.isArray(m.content) ? m.content : [{ type: 'text', text: String(m.content || '') }];
+    for (const b of blocks) {
+      if (b.type === 'text' && String(b.text || '').trim()) parts.push(`<div class="assistant-msg them"><div class="assistant-bubble">${assistantMarkdown(b.text)}</div></div>`);
+      if (b.type === 'tool_use') {
+        const note = ui.assistantToolNotes[b.id] || b.name;
+        parts.push(`<div class="assistant-note">${svgIcon('check')} ${esc(note)}</div>`);
+        if (ui.assistantLists[b.id]) parts.push(assistantListCardHtml(b.id));
+        const pending = (ui.assistantPending || []).find(p => p.id === b.id);
+        if (pending) parts.push(assistantPendingCardHtml(pending));
+      }
+    }
+  }
+  return parts.join('');
+}
+const ASSISTANT_SUGGESTIONS = ['Get me all leads in the Boca Raton area and make a list', 'Which Hot leads have not been contacted in 7 days?', 'What meetings do we have next week?', 'How many leads does Susana have by status?', 'Show my payout for this period'];
+function renderAssistantPanel() {
+  const root = document.getElementById('assistant-root');
+  if (!root) return;
+  document.body && document.body.classList && document.body.classList.toggle('assistant-open', !!ui.assistantOpen);
+  if (!ui.assistantOpen) { root.innerHTML = ''; return; }
+  assistantLoad();
+  const empty = !ui.assistantMessages.length;
+  root.innerHTML = `
+    <aside class="assistant-panel" data-testid="assistant-panel" aria-label="Assistant">
+      <div class="assistant-head">
+        <div><div class="text-[10px] mono uppercase tracking-[0.2em] text-ember">Assistant</div><div class="serif text-xl">Ask the CRM</div></div>
+        <div class="flex items-center gap-1">
+          <button class="btn btn-ghost" data-action="assistant-reset" title="Start a new chat" data-testid="btn-assistant-reset">New chat</button>
+          <button class="btn btn-ghost" data-action="toggle-assistant" title="Close (⌘J)" aria-label="Close the assistant">✕</button>
+        </div>
+      </div>
+      <div class="assistant-body" id="assistant-body">
+        ${!assistantAvailable() ? `<div class="card p-4 text-sm text-ash">The assistant works in the cloud edition (desktop app or the hosted web app).</div>` : ''}
+        ${empty ? `<div class="assistant-intro"><p class="text-sm text-ash">Ask about leads, meetings, follow-ups or payouts. I answer from the live CRM and can make lists. Changes (tags, owners, statuses, notes, follow-ups) are only applied after you confirm them here.</p><div class="assistant-suggestions">${ASSISTANT_SUGGESTIONS.map(s => `<button type="button" class="assistant-suggestion" data-action="assistant-suggest" data-text="${esc(s)}">${esc(s)}</button>`).join('')}</div></div>` : assistantTranscriptHtml()}
+        ${ui.assistantBusy ? `<div class="assistant-msg them"><div class="assistant-bubble assistant-typing"><span></span><span></span><span></span></div></div>` : ''}
+        ${ui.assistantError ? `<div class="assistant-error" data-testid="assistant-error">${esc(ui.assistantError)}</div>` : ''}
+      </div>
+      <form class="assistant-compose" id="assistant-form">
+        <textarea class="textarea" id="assistant-input" rows="2" placeholder="Ask anything about your leads… (Enter to send, Shift+Enter for a new line)" ${ui.assistantBusy ? 'disabled' : ''}>${esc(ui.assistantDraft || '')}</textarea>
+        <button type="submit" class="btn btn-primary" ${ui.assistantBusy ? 'disabled' : ''} data-testid="btn-assistant-send">Send</button>
+      </form>
+    </aside>`;
+  bindAssistantHandlers(root);
+  const body = document.getElementById('assistant-body');
+  if (body && typeof body.scrollTo === 'function') body.scrollTo({ top: body.scrollHeight });
+  const input = document.getElementById('assistant-input');
+  if (input && !ui.assistantBusy && typeof input.focus === 'function') setTimeout(() => input.focus(), 30);
+}
+function bindAssistantHandlers(root) {
+  root.querySelectorAll('[data-action="toggle-assistant"]').forEach(el => el.addEventListener('click', toggleAssistant));
+  root.querySelectorAll('[data-action="assistant-reset"]').forEach(el => el.addEventListener('click', () => { assistantReset(); renderAssistantPanel(); }));
+  root.querySelectorAll('[data-action="assistant-suggest"]').forEach(el => el.addEventListener('click', () => assistantSend(el.getAttribute('data-text'))));
+  root.querySelectorAll('[data-action="open-contact"]').forEach(el => el.addEventListener('click', () => openContactAnywhere(el.getAttribute('data-id'))));
+  root.querySelectorAll('[data-action="assistant-approve"]').forEach(el => el.addEventListener('click', () => { const msg = assistantApplyPending(el.getAttribute('data-pending'), true); renderAll(); if (msg) toast(msg); }));
+  root.querySelectorAll('[data-action="assistant-skip"]').forEach(el => el.addEventListener('click', () => { assistantApplyPending(el.getAttribute('data-pending'), false); assistantSave(); renderAssistantPanel(); }));
+  root.querySelectorAll('[data-action="assistant-open-list"]').forEach(el => el.addEventListener('click', () => assistantOpenList(el.getAttribute('data-list'))));
+  root.querySelectorAll('[data-action="assistant-export-list"]').forEach(el => el.addEventListener('click', () => assistantExportList(el.getAttribute('data-list'))));
+  root.querySelectorAll('[data-action="assistant-tag-list"]').forEach(el => el.addEventListener('click', () => assistantTagList(el.getAttribute('data-list'))));
+  const form = document.getElementById('assistant-form');
+  const input = document.getElementById('assistant-input');
+  if (form) form.addEventListener('submit', (e) => { e.preventDefault(); const text = input ? input.value : ''; ui.assistantDraft = ''; assistantSend(text); });
+  if (input) {
+    input.addEventListener('input', () => { ui.assistantDraft = input.value; });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); const text = input.value; ui.assistantDraft = ''; assistantSend(text); } });
+  }
+}
+function toggleAssistant() {
+  if (!ui.currentUser) return;
+  ui.assistantOpen = !ui.assistantOpen;
+  try { localStorage.setItem('lumexa_assistant_open', ui.assistantOpen ? '1' : '0'); } catch (e) { /* ignore */ }
+  renderAssistantPanel();
+}
+function assistantOpenList(toolUseId) {
+  const list = ui.assistantLists[toolUseId];
+  if (!list) return;
+  ui.assistantListFilter = { title: list.title, ids: list.ids.slice() };
+  ui.page = 'contacts'; ui.search = ''; ui.statusFilter = 'All'; ui.categoryFilter = 'all'; ui.regionFilter = 'all'; ui.selectedContactIds.clear();
+  renderAll();
+}
+function clearAssistantListFilter() { ui.assistantListFilter = null; renderAll(); }
+function assistantExportList(toolUseId) {
+  const list = ui.assistantLists[toolUseId];
+  if (!list) return;
+  const rows = list.ids.map(getContact).filter(Boolean).map(c => { const r = assistantLeadRow(c); return { Name: r.name, Company: r.company, Status: r.status, Owner: r.owner, City: r.city, State: r.state, Zip: r.zip, Phone: r.phone, Email: r.email, Category: r.category, Tags: r.tags.join(', '), 'Last contact': r.lastContact, 'Next action': r.nextActionDue, 'Next step': r.nextStep, Notes: c.notes || '' }; });
+  downloadSheet(`lumexa-${list.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'list'}-${exportStamp()}.xlsx`, rows, 'Leads');
+}
+function assistantTagList(toolUseId) {
+  const list = ui.assistantLists[toolUseId];
+  if (!list) return;
+  openModal({
+    title: `Tag ${list.ids.length} lead${list.ids.length === 1 ? '' : 's'}`,
+    subtitle: 'The tag shows on each lead and can be searched for. Nothing else changes.',
+    fields: [{ key: 'tag', label: 'Tag', type: 'text', value: list.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40), placeholder: 'e.g. boca-area' }],
+    submitLabel: 'Tag leads',
+    onSubmit: v => {
+      const tag = String(v.tag || '').trim().slice(0, 40);
+      if (!tag) { toast('Enter a tag.'); return false; }
+      let n = 0;
+      for (const c of list.ids.map(getContact).filter(Boolean)) { c.tags = Array.isArray(c.tags) ? c.tags : []; if (!c.tags.includes(tag)) { c.tags.push(tag); n++; } }
+      saveState(); renderAll(); toast(`Tagged ${n} lead${n === 1 ? '' : 's'} with “${tag}”.`);
+    },
+  });
+}
+function renderAssistantSettingsCard() {
+  if (!canManageUsers() || !cloudMode()) return '';
+  const s = ui.assistantStatus || null;
+  return `
+      <section class="card p-6 settings-wide" data-testid="assistant-settings">
+        <div class="text-[10px] mono uppercase tracking-[0.2em] text-ember">Assistant</div>
+        <h2 class="serif text-2xl mt-2">Ask the CRM</h2>
+        <p class="text-sm text-ash mt-1">The chat on the side answers from the live leads and proposes changes you confirm. It runs through the <span class="mono">assistant</span> Edge Function in Supabase, which holds the Claude API key; the CRM page never sees the key.</p>
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+          <button class="btn btn-ghost" data-action="assistant-test" data-testid="btn-assistant-test">${svgIcon('bolt')} Test the connection</button>
+          ${s ? `<span class="chip ${s.ok ? 'chip-paid' : 'chip-inactive'}">${esc(s.ok ? `Connected · ${s.model || 'Claude'}` : s.error || 'Not connected')}</span>` : ''}
+        </div>
+        <details class="mt-3 text-xs text-ash"><summary class="cursor-pointer">Set-up steps (once)</summary>
+          <ol class="list-decimal ml-5 mt-2 space-y-1">
+            <li>Create a Claude API key at platform.claude.com and add it in Supabase → Edge Functions → Secrets as <span class="mono">ANTHROPIC_API_KEY</span>.</li>
+            <li>Deploy the function from the repo: <span class="mono">supabase functions deploy assistant --no-verify-jwt</span>.</li>
+            <li>Press “Test the connection” here. Then open the assistant with the ✦ button or ⌘J.</li>
+          </ol>
+        </details>
+      </section>`;
+}
+async function assistantTestConnection() {
+  ui.assistantStatus = null;
+  try {
+    const data = await assistantRequest({ ping: true });
+    ui.assistantStatus = { ok: !!data.ok, model: data.model || '', error: data.ok ? '' : (data.error || 'Unexpected answer') };
+  } catch (e) { ui.assistantStatus = { ok: false, error: e.message }; }
+  renderPage();
+}
+
 /* ----------------- icons (inline svg) ----------------- */
 function svgIcon(name) {
   const stroke = 'stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"';
@@ -13749,6 +14318,7 @@ function svgIcon(name) {
     case 'users': return wrap(`<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0113 0"/><circle cx="17" cy="9" r="2.6"/><path d="M14.5 20a4.5 4.5 0 017 0"/>`);
     case 'dollar': return wrap(`<path d="M12 3v18"/><path d="M16 7H10a2.5 2.5 0 000 5h4a2.5 2.5 0 010 5H8"/>`);
     case 'bolt': return wrap(`<path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/>`);
+    case 'sparkle': return wrap(`<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>`);
     case 'refresh': return wrap(`<path d="M3 12a9 9 0 0 1 15.4-6.4L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.4 6.4L3 16"/><path d="M3 21v-5h5"/>`);
     case 'check': return wrap(`<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>`);
     case 'download': return wrap(`<path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/>`);
