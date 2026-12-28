@@ -1427,7 +1427,7 @@
 
 const STORAGE_KEY = 'lumexa_crm_state_v2';
 const CLOUD_BASE_STORAGE_KEY = 'lumexa_crm_cloud_base_v1';
-const CRM_BUILD_BADGE = 'build 2026-12-28.1';
+const CRM_BUILD_BADGE = 'build 2026-12-28.2';
 /* ----------------- time zone -----------------
    Every day, week and month boundary and every displayed time follows the workspace time zone
    (Settings → Workspace), Miami by default, so the whole team sees one calendar wherever a
@@ -2920,6 +2920,20 @@ function payPlanFor(userId) {
   const plan = state.payPlans?.[userId];
   return { ...DEFAULT_PAY_PLAN, ...(plan && typeof plan === 'object' ? plan : {}) };
 }
+/* Whether this teammate has payout options at all — chosen per person on Team → Team members
+   (Owner only). Someone with no plan record never had one; a saved plan stays on until it is
+   switched off there, and switching off keeps the amounts so it can be turned back on. */
+function payPlanEnabled(userId) {
+  const plan = state.payPlans?.[userId];
+  return !!(plan && typeof plan === 'object' && plan.enabled !== false);
+}
+function setPayPlanEnabled(userId, on) {
+  state.payPlans = state.payPlans || {};
+  const plan = { ...payPlanFor(userId), enabled: !!on };
+  if (on && !plan.effectiveFrom) plan.effectiveFrom = userStartDateKey(userId) || localDateKey(new Date());
+  state.payPlans[userId] = plan;
+  return plan;
+}
 /* The date a teammate's account was created \u2014 known for the signed-in user always, and for
    everyone else only when the Owner has loaded ui.teamUsers (Team page / roster admin views). */
 function userStartDateKey(userId) {
@@ -3183,6 +3197,7 @@ function mergeWithDefaults(incoming) {
     const plan = merged.payPlans[userId];
     if (!plan || typeof plan !== 'object') { delete merged.payPlans[userId]; continue; }
     merged.payPlans[userId] = {
+      enabled: plan.enabled !== false,
       planType: PAYOUT_PLAN_TYPES[plan.planType] ? plan.planType : 'custom',
       components: plan.components && typeof plan.components === 'object' ? normalizeComponents(plan.components) : null,
       extras: Array.isArray(plan.extras) ? plan.extras.filter(x => x && typeof x === 'object').map(x => ({ ...x })) : [],
@@ -7482,7 +7497,7 @@ function payoutConditionsHtml(p, editable) {
 }
 /* Owner-only overview: every teammate's current-month total, instead of one blended figure. */
 function renderPayoutsRosterOverview() {
-  const people = (ui.teamUsers && ui.teamUsers.length ? ui.teamUsers : rosterUsers()).filter(u => u.active !== false);
+  const people = (ui.teamUsers && ui.teamUsers.length ? ui.teamUsers : rosterUsers()).filter(u => u.active !== false && !u.pending && payPlanEnabled(u.id));
   const rows = people.map(user => {
     const p = computePayout(currentPayoutPeriodKey(user.id), user.id);
     return `
@@ -7499,7 +7514,7 @@ function renderPayoutsRosterOverview() {
   }).join('');
   return `
     <div class="text-sm text-ash mb-4">Current payout period per teammate (each on their own cycle). Click a row (or pick a name above) to see that person's full payout history.</div>
-    <div class="grid grid-cols-1 gap-3">${rows || '<div class="card p-8 text-center text-ash">No team members yet. Add one from Team & Activity.</div>'}</div>
+    <div class="grid grid-cols-1 gap-3">${rows || '<div class="card p-8 text-center text-ash">Nobody has a pay plan turned on. Choose who does from Team → Team members.</div>'}</div>
   `;
 }
 
@@ -7571,6 +7586,16 @@ function renderPayouts() {
     return renderPayoutsRosterOverview();
   }
   const targetUserId = (canManagePayroll() && ui.salesPersonId) ? ui.salesPersonId : (ui.currentUser?.id || '');
+  if (!payPlanEnabled(targetUserId)) {
+    const mine = targetUserId === ui.currentUser?.id;
+    return `
+      ${canManagePayroll() ? `<button class="btn btn-ghost mb-4" data-action="view-teammate-payout" data-user-id="all">← Back to all teammates</button>` : ''}
+      <div class="card p-8 text-center" data-testid="payout-no-plan">
+        <div class="serif text-2xl">No pay plan</div>
+        <p class="text-sm text-ash mt-2">${mine ? 'No pay plan is set up for you.' : `${esc(userName(targetUserId))} has no pay plan.`} ${canManagePayroll() ? 'Turn one on from Team → Team members.' : 'The Owner turns one on from the Team page.'}</p>
+        ${canManagePayroll() ? `<button class="btn btn-ghost mt-4" data-action="go-team-members">Open Team members</button>` : ''}
+      </div>`;
+  }
   const plan = payPlanFor(targetUserId);
   const planDef = planDefFor(plan);
   const months = payoutPeriodKeys(targetUserId);
@@ -7673,13 +7698,20 @@ function renderPayouts() {
 /* ----------------- Team access & audit ----------------- */
 async function loadTeamData() {
   if (!canViewAudit()) return;
+  // Settings (pay plans) and Payouts list the team too, so they re-render once the roster is in —
+  // unless the person is already typing into a field there.
+  const rerender = () => {
+    if (!['team', 'settings', 'sales'].includes(ui.page)) return;
+    const typing = ui.page !== 'team' && document.activeElement && ['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName);
+    if (!typing) renderPage();
+  };
   try {
-    if (cloudMode()) { await cloudLoadTeamData(); if (ui.page === 'team') renderPage(); return; }
+    if (cloudMode()) { await cloudLoadTeamData(); rerender(); return; }
     const audit = await apiRequest('/api/crm/audit?limit=500');
     ui.auditEntries = audit.entries || [];
     const users = await apiRequest('/api/auth/users');
     ui.teamUsers = users.users || [];
-    if (ui.page === 'team') renderPage();
+    rerender();
   } catch(error) { toast(error.message); }
 }
 
@@ -7725,9 +7757,9 @@ function renderTeamActivity() {
   const header = `<div class="flex items-center gap-2 mb-5"><button class="tab ${ui.teamTab==='activity'?'active':''}" data-team-tab="activity">Edit activity</button>${accessTab}<button class="btn btn-ghost ml-auto" data-action="refresh-team">Refresh</button></div>`;
   if (ui.teamTab === 'access') {
     return `${header}
-      <div class="flex items-start justify-between gap-4 mb-5"><div><h2 class="serif text-2xl">People with CRM access</h2>${cloudMode() ? `<button class="btn btn-ghost mt-2" data-action="refresh-team">${svgIcon('refresh')} Refresh list</button>` : ''}<p class="text-sm text-ash mt-1">Every person gets their own password. Sales users have their own sales and payout view; a Manager / IT account runs the team and the connectors but, like everyone except the Owner, sees only their own payout.</p></div>${canManageUsers() ? `<button class="btn btn-primary" data-action="add-team-user" data-testid="btn-add-team-user">${svgIcon('plus')} Add person</button>` : ''}</div>
-      <div class="card overflow-hidden"><table class="w-full text-sm"><thead class="bg-sand/60 text-left text-[11px] uppercase tracking-[0.18em] text-ash"><tr><th class="px-5 py-3">Person</th><th class="px-5 py-3">Role</th><th class="px-5 py-3">Access</th><th class="px-5 py-3">Added</th>${canManageUsers() ? '<th class="px-5 py-3"></th>' : ''}</tr></thead><tbody class="divide-row">
-        ${(ui.teamUsers || []).map(user => `<tr><td class="px-5 py-3"><div class="font-semibold">${esc(user.name)}${user.pending ? ' <span class="chip chip-campaign">Invited · not signed up yet</span>' : ''}</div><div class="text-xs text-ash">${esc(user.email)}</div></td><td class="px-5 py-3"><span class="chip ${(user.role==='sales'||user.role==='editor')?'chip-warm':'chip-paid'}">${esc(roleLabel(user.role))}</span></td><td class="px-5 py-3">${user.active ? '<span class="text-moss">Active</span>' : '<span class="text-ember">Inactive</span>'}</td><td class="px-5 py-3 mono text-xs">${esc(fmtDate(user.created_at))}</td>${canManageUsers() ? `<td class="px-5 py-3 text-right"><div class="inline-flex gap-2">${(user.role !== 'owner' || ui.currentUser?.role === 'owner') ? `${cloudMode() && !user.pending && canEditMember(user) ? `<button class="btn btn-ghost" data-action="edit-team-user" data-id="${esc(user.id)}" data-testid="btn-edit-team-user-${esc(user.id)}">${svgIcon('pencil')} Edit</button>` : ''}${user.id !== ui.currentUser?.id && canEditMember(user) ? `<button class="btn btn-ghost" data-action="toggle-team-user" data-id="${esc(user.id)}" data-active="${user.active?'true':'false'}">${user.active?'Deactivate':'Reactivate'}</button><button class="btn btn-danger" data-action="delete-team-user" data-id="${esc(user.id)}" data-name="${esc(user.name)}">Delete account</button>` : ''}<button class="btn btn-ghost" data-action="reset-team-password" data-id="${esc(user.id)}" data-name="${esc(user.name)}">Reset password</button>` : ''}</div></td>` : ''}</tr>`).join('') || `<tr><td colspan="${canManageUsers() ? 5 : 4}" class="px-5 py-8 text-center text-ash">Loading team members…</td></tr>`}
+      <div class="flex items-start justify-between gap-4 mb-5"><div><h2 class="serif text-2xl">People with CRM access</h2>${cloudMode() ? `<button class="btn btn-ghost mt-2" data-action="refresh-team">${svgIcon('refresh')} Refresh list</button>` : ''}<p class="text-sm text-ash mt-1">Every person gets their own password. Sales users have their own sales and payout view; a Manager / IT account runs the team and the connectors but, like everyone except the Owner, sees only their own payout.${canManagePayroll() ? ' The Pay plan column says who has payout options at all; the amounts live in Settings.' : ''}</p></div>${canManageUsers() ? `<button class="btn btn-primary" data-action="add-team-user" data-testid="btn-add-team-user">${svgIcon('plus')} Add person</button>` : ''}</div>
+      <div class="card overflow-x-auto"><table class="w-full text-sm"><thead class="bg-sand/60 text-left text-[11px] uppercase tracking-[0.18em] text-ash"><tr><th class="px-5 py-3">Person</th><th class="px-5 py-3">Role</th><th class="px-5 py-3">Access</th><th class="px-5 py-3">Added</th>${canManagePayroll() ? '<th class="px-5 py-3">Pay plan</th>' : ''}${canManageUsers() ? '<th class="px-5 py-3"></th>' : ''}</tr></thead><tbody class="divide-row">
+        ${(ui.teamUsers || []).map(user => `<tr><td class="px-5 py-3"><div class="font-semibold">${esc(user.name)}${user.pending ? ' <span class="chip chip-campaign">Invited · not signed up yet</span>' : ''}</div><div class="text-xs text-ash">${esc(user.email)}</div></td><td class="px-5 py-3"><span class="chip ${(user.role==='sales'||user.role==='editor')?'chip-warm':'chip-paid'}">${esc(roleLabel(user.role))}</span></td><td class="px-5 py-3">${user.active ? '<span class="text-moss">Active</span>' : '<span class="text-ember">Inactive</span>'}</td><td class="px-5 py-3 mono text-xs">${esc(fmtDate(user.created_at))}</td>${canManagePayroll() ? `<td class="px-5 py-3">${user.pending ? '<span class="text-ash">—</span>' : `<div class="inline-flex items-center gap-2 whitespace-nowrap"><span class="chip ${payPlanEnabled(user.id) ? 'chip-paid' : 'chip-inactive'}" data-testid="payplan-chip-${esc(user.id)}">${payPlanEnabled(user.id) ? 'On' : 'Off'}</span><button class="btn btn-ghost" data-action="toggle-pay-plan" data-id="${esc(user.id)}" data-name="${esc(user.name)}" data-on="${payPlanEnabled(user.id) ? 'true' : 'false'}" data-testid="btn-toggle-payplan-${esc(user.id)}">${payPlanEnabled(user.id) ? 'Turn off' : 'Turn on'}</button>${payPlanEnabled(user.id) ? `<button class="btn btn-ghost" data-action="edit-teammate-payplan" data-user-id="${esc(user.id)}">Edit plan</button>` : ''}</div>`}</td>` : ''}${canManageUsers() ? `<td class="px-5 py-3 text-right"><div class="inline-flex gap-2">${(user.role !== 'owner' || ui.currentUser?.role === 'owner') ? `${cloudMode() && !user.pending && canEditMember(user) ? `<button class="btn btn-ghost" data-action="edit-team-user" data-id="${esc(user.id)}" data-testid="btn-edit-team-user-${esc(user.id)}">${svgIcon('pencil')} Edit</button>` : ''}${user.id !== ui.currentUser?.id && canEditMember(user) ? `<button class="btn btn-ghost" data-action="toggle-team-user" data-id="${esc(user.id)}" data-active="${user.active?'true':'false'}">${user.active?'Deactivate':'Reactivate'}</button><button class="btn btn-danger" data-action="delete-team-user" data-id="${esc(user.id)}" data-name="${esc(user.name)}">Delete account</button>` : ''}<button class="btn btn-ghost" data-action="reset-team-password" data-id="${esc(user.id)}" data-name="${esc(user.name)}">Reset password</button>` : ''}</div></td>` : ''}</tr>`).join('') || `<tr><td colspan="${(canManageUsers() ? 5 : 4) + (canManagePayroll() ? 1 : 0)}" class="px-5 py-8 text-center text-ash">Loading team members…</td></tr>`}
       </tbody></table></div>`;
   }
   const allEntries = (ui.auditEntries || []).slice().sort((a,b) => (b.created_at || '').localeCompare(a.created_at || ''));
@@ -8031,6 +8063,27 @@ function payPlanRowHtml(user) {
     </div>`;
 }
 
+/* One line per teammate in Settings; the full editor (payPlanRowHtml) only opens on "Edit plan"
+   or while a template draft is loaded, so the page stays short. */
+function payPlanCardHtml(user) {
+  ui.payPlanEditorOpen = ui.payPlanEditorOpen || {};
+  const uid = esc(user.id);
+  const open = !!ui.payPlanEditorOpen[user.id] || !!(ui.payPlanEditorPlan || {})[user.id];
+  if (open) {
+    return `<div id="payplan-card-${uid}" data-testid="payplan-card-${uid}" data-open="true">${payPlanRowHtml(user)}
+      <div class="flex justify-end mt-2"><button class="btn btn-ghost" data-action="close-pay-plan-editor" data-user-id="${uid}">Close editor</button></div></div>`;
+  }
+  const plan = payPlanFor(user.id);
+  return `<div class="card p-4" id="payplan-card-${uid}" data-testid="payplan-card-${uid}" data-open="false">
+    <div class="flex items-center justify-between gap-3 flex-wrap">
+      <div class="min-w-0">
+        <strong>${esc(user.name || user.email || 'Unnamed user')}</strong> <span class="text-xs text-ash">· ${esc(roleLabel(user.role))} · paid out ${esc(payoutCycleLabel(plan))} · counts from ${fmtDate(payoutEffectiveFrom(user.id))}</span>
+        <div class="text-xs text-ash mt-1">${esc(planSummaryLabel(plan))}</div>
+      </div>
+      <button class="btn btn-ghost shrink-0" data-action="open-pay-plan-editor" data-user-id="${uid}" data-testid="btn-open-payplan-${uid}">${svgIcon('pencil')} Edit plan</button>
+    </div>
+  </div>`;
+}
 function renderWorkspaceSettings() {
   if (!ui.currentUser) return `<div class="card p-8">Sign in is required.</div>`;
   const options = workspaceOptions();
@@ -8046,16 +8099,29 @@ function renderWorkspaceSettings() {
   const lastMetaImport = options.metaLeadAdsLastImportAt;
   const myPlan = payPlanFor(ui.currentUser.id);
   const myPlanDef = planDefFor(myPlan);
-  const payrollPeople = (ui.teamUsers && ui.teamUsers.length ? ui.teamUsers : [ui.currentUser]).filter(u => u.active !== false);
+  const payrollPeople = (ui.teamUsers && ui.teamUsers.length ? ui.teamUsers : [ui.currentUser]).filter(u => u.active !== false && !u.pending);
+  const withPlan = payrollPeople.filter(u => payPlanEnabled(u.id));
+  const withoutPlan = payrollPeople.filter(u => !payPlanEnabled(u.id));
   return `
     <div class="settings-grid">
       ${renderAssistantSettingsCard()}
       ${canManagePayroll() ? `
+      <section class="card p-6 settings-wide" data-testid="team-pay-plans">
+        <div class="flex items-start justify-between gap-3 flex-wrap">
+          <div>
+            <div class="text-[10px] mono uppercase tracking-[0.2em] text-ember">Team pay plans</div>
+            <h2 class="serif text-2xl mt-2">Pay plans</h2>
+            <p class="text-sm text-ash mt-1">Only the Owner can set or change pay plans. A plan counts meetings and sales from its effective date forward. Who has a pay plan at all is chosen per person on the Team page.</p>
+          </div>
+          <button class="btn btn-ghost shrink-0" data-action="go-team-members">Choose who has a pay plan</button>
+        </div>
+        <div class="space-y-3 mt-5">${withPlan.map(payPlanCardHtml).join('') || '<div class="text-sm text-ash">Nobody has a pay plan turned on yet. Turn one on per person from Team → Team members.</div>'}</div>
+        ${withoutPlan.length ? `<div class="text-xs text-ash mt-4" data-testid="payplan-without">No pay plan: ${esc(withoutPlan.map(u => u.name || u.email || 'Unnamed user').join(', '))}. Turn one on from Team → Team members.</div>` : ''}
+      </section>` : (!payPlanEnabled(ui.currentUser.id) ? `
       <section class="card p-6 settings-wide">
-        <div class="text-[10px] mono uppercase tracking-[0.2em] text-ember">Team pay plans</div>
-        <h2 class="serif text-2xl mt-2">Set each teammate's payout plan</h2>
-        <p class="text-sm text-ash mt-1 mb-5">Only the Owner can set or change pay plans. A plan only counts meetings and sales from its effective date forward, and never before the teammate's own account was created.</p>
-        <div class="space-y-3">${payrollPeople.map(payPlanRowHtml).join('')}</div>
+        <div class="text-[10px] mono uppercase tracking-[0.2em] text-ember">Personal compensation</div>
+        <h2 class="serif text-2xl mt-2">Your pay plan</h2>
+        <p class="text-sm text-ash mt-1">No pay plan is set up for you. The Owner turns one on from the Team page.</p>
       </section>` : `
       <section class="card p-6 settings-wide">
         <div class="text-[10px] mono uppercase tracking-[0.2em] text-ember">Personal compensation</div>
@@ -8080,7 +8146,7 @@ function renderWorkspaceSettings() {
             <button class="btn btn-ember shrink-0" data-action="save-own-payout-cycle" data-testid="btn-save-own-payout-cycle">Save payout cycle</button>
           </div>
         </div>
-      </section>`}
+      </section>`)}
       ${cloudMode() ? '' : `<section class="card p-6 settings-wide">
         <div class="text-[10px] mono uppercase tracking-[0.2em] text-ember">Personal · Calendar sync</div>
         <h2 class="serif text-2xl mt-2">Get your reminders on your phone</h2>
@@ -10889,6 +10955,7 @@ function bindPageHandlers() {
     const condItems = fields.conditionsItems !== undefined ? String(fields.conditionsItems).split('\n').map(x => x.trim()).filter(Boolean) : prevCond.items;
     state.payPlans = state.payPlans || {};
     state.payPlans[userId] = {
+      enabled: true,
       planType: 'custom',
       components: normalizeComponents(components),
       extras,
@@ -10915,6 +10982,7 @@ function bindPageHandlers() {
     if (ui.payPlanEditorComponents) delete ui.payPlanEditorComponents[userId];
     if (ui.payPlanEditorTiers) delete ui.payPlanEditorTiers[userId];
     if (ui.payPlanEditorPlan) delete ui.payPlanEditorPlan[userId];
+    if (ui.payPlanEditorOpen) delete ui.payPlanEditorOpen[userId];
     saveState(); renderPage(); toast('Pay plan saved.');
   }));
   // Load a ready-made plan into the editor (nothing is saved until Save plan).
@@ -10959,8 +11027,23 @@ function bindPageHandlers() {
     renderPage();
   }));
   document.querySelectorAll('[data-action="edit-teammate-payplan"]').forEach(el => el.addEventListener('click', () => {
+    const uid = el.getAttribute('data-user-id') || '';
     ui.page = 'settings';
-    ui.payPlanFocusUserId = el.getAttribute('data-user-id') || '';
+    ui.payPlanFocusUserId = uid;
+    ui.payPlanEditorOpen = ui.payPlanEditorOpen || {};
+    if (uid) ui.payPlanEditorOpen[uid] = true;
+    loadTeamData();
+    renderAll();
+    requestAnimationFrame(() => { const card = document.getElementById(`payplan-card-${uid}`); if (card) card.scrollIntoView({ block: 'start', behavior: 'smooth' }); });
+  }));
+  document.querySelectorAll('[data-action="open-pay-plan-editor"],[data-action="close-pay-plan-editor"]').forEach(el => el.addEventListener('click', () => {
+    const uid = el.getAttribute('data-user-id') || '';
+    ui.payPlanEditorOpen = ui.payPlanEditorOpen || {};
+    if (el.getAttribute('data-action') === 'open-pay-plan-editor') ui.payPlanEditorOpen[uid] = true; else { delete ui.payPlanEditorOpen[uid]; if (ui.payPlanEditorPlan) delete ui.payPlanEditorPlan[uid]; }
+    renderPage();
+  }));
+  document.querySelectorAll('[data-action="go-team-members"]').forEach(el => el.addEventListener('click', () => {
+    ui.page = 'team'; ui.teamTab = 'access';
     loadTeamData();
     renderAll();
   }));
@@ -11241,6 +11324,16 @@ function bindPageHandlers() {
         return false;
       },
     });
+  }));
+  // Owner only: whether this person has payout options at all. Off keeps the amounts.
+  document.querySelectorAll('[data-action="toggle-pay-plan"]').forEach(el => el.addEventListener('click', () => {
+    if (!canManagePayroll()) return;
+    const id = el.getAttribute('data-id') || '', name = el.getAttribute('data-name') || 'this person';
+    const on = el.getAttribute('data-on') === 'true';
+    if (on && !confirm(`Turn off ${name}'s pay plan? Their payouts stop showing; the amounts are kept in case you turn it back on.`)) return;
+    setPayPlanEnabled(id, !on);
+    saveState(); renderPage();
+    toast(on ? `${name} has no pay plan now.` : `Pay plan turned on for ${name}. Set the amounts with Edit plan.`);
   }));
   document.querySelectorAll('[data-action="toggle-team-user"]').forEach(el => el.addEventListener('click', async () => {
     const active = el.getAttribute('data-active') === 'true';
@@ -13963,6 +14056,7 @@ function assistantPayoutSummary(input) {
   const userId = input.user ? assistantOwnerIdFor(input.user) : (ui.currentUser?.id || '');
   if (!userId) return { error: `No teammate called "${input.user}".` };
   if (userId !== ui.currentUser?.id && !canManagePayroll()) return { error: 'Only the Owner can see other people\'s payouts.' };
+  if (!payPlanEnabled(userId)) return { user: userName(userId).replace(' (you)', ''), noPlan: true, message: 'No pay plan is turned on for this person (Team → Team members).' };
   const key = input.period || currentPayoutPeriodKey(userId);
   const p = computePayout(key, userId);
   return { user: userName(userId).replace(' (you)', ''), period: p.label, paidOn: p.paidOn, total: p.total, withheld: p.withheld, conditionsMet: p.conditions.enabled ? p.conditions.met : null,
