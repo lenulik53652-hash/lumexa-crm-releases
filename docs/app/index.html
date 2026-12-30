@@ -1427,7 +1427,7 @@
 
 const STORAGE_KEY = 'lumexa_crm_state_v2';
 const CLOUD_BASE_STORAGE_KEY = 'lumexa_crm_cloud_base_v1';
-const CRM_BUILD_BADGE = 'build 2026-12-28.2';
+const CRM_BUILD_BADGE = 'build 2026-12-30.1';
 /* ----------------- time zone -----------------
    Every day, week and month boundary and every displayed time follows the workspace time zone
    (Settings → Workspace), Miami by default, so the whole team sees one calendar wherever a
@@ -2328,6 +2328,11 @@ function quickLogIsResponse() {
    sold before partial payments existed has no `payments` list and counts as one 100% payment on
    its sold date, with whatever commission was locked in back then. */
 function round2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
+// Payments are stored as a share of the sale. A share worked out from a dollar figure keeps six
+// decimals so the dollars come back exactly (29.803665% of $38,200 is $11,385.00; rounded to 29.8% it was $11,383.60);
+// fmtPct shows it as 29.8%.
+function round6(n) { return Math.round((Number(n) || 0) * 1e6) / 1e6; }
+function fmtPct(n) { return String(round2(n)); }
 // What the client owes in all: product + shipping + installation.
 function saleGrandTotal(s) { return round2(Number(s?.amount || 0) + Number(s?.shipping || 0) + Number(s?.installation || 0)); }
 // A payment's money received and its commissionable share, both derived from its percentage so
@@ -7376,7 +7381,7 @@ function payoutSalesListHtml(p) {
         ${sorted.map(s => `
           <tr class="row-hover cursor-pointer" data-action="open-contact" data-id="${s.contactId}">
             <td class="py-2 font-semibold">${esc(s.contactName)}</td>
-            <td class="py-2 text-ash">${esc(s.description || 'Estimate')}${s.paymentPercent < 100 ? ` <span class="text-xs">(${s.paymentPercent}% of ${fmtMoney(s.amount)})</span>` : ''}</td>
+            <td class="py-2 text-ash">${esc(s.description || 'Estimate')}${s.paymentPercent < 100 ? ` <span class="text-xs">(${fmtPct(s.paymentPercent)}% of ${fmtMoney(s.amount)})</span>` : ''}</td>
             <td class="py-2 mono">${fmtDate(s.paymentDate)}</td>
             <td class="py-2 mono text-right">${fmtMoney(s.paymentAmount)}</td>
             <td class="py-2 mono text-right">${fmtMoney(paymentCommissionAmount(s, s.payment, p.commissionRate))}</td>
@@ -7407,7 +7412,7 @@ function payoutOverridesListHtml(p) {
         ${sorted.map(s => `
           <tr class="row-hover cursor-pointer" data-action="open-contact" data-id="${s.contactId}">
             <td class="py-2 font-semibold">${esc(s.contactName)}</td>
-            <td class="py-2 text-ash">${esc(userName(s.__fromUserId))}${s.paymentPercent < 100 ? ` <span class="text-xs">(${s.paymentPercent}% of ${fmtMoney(s.amount)})</span>` : ''}</td>
+            <td class="py-2 text-ash">${esc(userName(s.__fromUserId))}${s.paymentPercent < 100 ? ` <span class="text-xs">(${fmtPct(s.paymentPercent)}% of ${fmtMoney(s.amount)})</span>` : ''}</td>
             <td class="py-2 mono">${fmtDate(s.paymentDate)}</td>
             <td class="py-2 mono text-right">${fmtMoney(s.paymentAmount)}</td>
             <td class="py-2 mono text-right">${fmtMoney(round2(Number(s.paymentAmount || 0) * s.__rate))}</td>
@@ -7462,7 +7467,7 @@ function payoutArrangedListHtml(p) {
     <table class="w-full text-sm mt-2">
       <thead class="text-left text-[11px] uppercase tracking-[0.18em] text-ash"><tr><th class="py-2 font-semibold">Client</th><th class="py-2 font-semibold">Handled by</th><th class="py-2 font-semibold">Paid on</th><th class="py-2 font-semibold text-right">Payment</th><th class="py-2 font-semibold text-right">Earned</th></tr></thead>
       <tbody class="divide-row">
-        ${sorted.map(s => `<tr class="row-hover cursor-pointer" data-action="open-contact" data-id="${s.contactId}"><td class="py-2 font-semibold">${esc(s.contactName)}</td><td class="py-2 text-ash">${esc(userName(saleHandledBy(s)).replace(' (you)', ''))}${s.paymentPercent < 100 ? ` <span class="text-xs">(${s.paymentPercent}%)</span>` : ''}</td><td class="py-2 mono">${fmtDate(s.paymentDate)}</td><td class="py-2 mono text-right">${fmtMoney(s.paymentAmount)}</td><td class="py-2 mono text-right">${fmtMoney(s.arrangedAmount)}</td></tr>`).join('')}
+        ${sorted.map(s => `<tr class="row-hover cursor-pointer" data-action="open-contact" data-id="${s.contactId}"><td class="py-2 font-semibold">${esc(s.contactName)}</td><td class="py-2 text-ash">${esc(userName(saleHandledBy(s)).replace(' (you)', ''))}${s.paymentPercent < 100 ? ` <span class="text-xs">(${fmtPct(s.paymentPercent)}%)</span>` : ''}</td><td class="py-2 mono">${fmtDate(s.paymentDate)}</td><td class="py-2 mono text-right">${fmtMoney(s.paymentAmount)}</td><td class="py-2 mono text-right">${fmtMoney(s.arrangedAmount)}</td></tr>`).join('')}
       </tbody>
     </table>`;
 }
@@ -10463,7 +10468,7 @@ function renderContactDrawer() {
                 </div>
                 ${hasPayments ? `<div class="mt-2 ml-3 border-l border-sand pl-3 space-y-1">
                   ${s.payments.map(pm => `<div class="flex items-center justify-between gap-2 text-xs" data-testid="payment-row-${pm.id}">
-                    <div class="mono">${fmtUtcDate(pm.date)} · ${pm.percent}% · ${fmtMoney(paymentReceived(s, pm))}${saleGrandTotal(s) !== Number(s.amount || 0) ? ` <span class="text-ash" title="Shipping and installation are part of what the client pays, but earn no commission">(${fmtMoney(paymentCommissionBase(s, pm))} commissionable)</span>` : ''}${pm.note ? ` <span class="text-ash">· ${esc(pm.note)}</span>` : ''}</div>
+                    <div class="mono">${fmtUtcDate(pm.date)} · ${fmtPct(pm.percent)}% · ${fmtMoney(paymentReceived(s, pm))}${saleGrandTotal(s) !== Number(s.amount || 0) ? ` <span class="text-ash" title="Shipping and installation are part of what the client pays, but earn no commission">(${fmtMoney(paymentCommissionBase(s, pm))} commissionable)</span>` : ''}${pm.note ? ` <span class="text-ash">· ${esc(pm.note)}</span>` : ''}</div>
                     <div class="flex items-center gap-2 shrink-0"><span class="text-ash">commission ${fmtMoney(paymentCommissionAmount(s, pm, 0))}</span><button class="btn btn-ghost" data-action="delete-payment" data-sale-id="${s.id}" data-id="${pm.id}" title="Remove this payment">${svgIcon('x')}</button></div>
                   </div>`).join('')}
                 </div>` : ''}
@@ -12434,7 +12439,7 @@ function bindDrawerHandlers() {
         submitLabel: 'Record payment',
         onSubmit: v => {
           const received = round2(Number(v.received || 0));
-          const pct = received > 0 && total > 0 ? round2(received / total * 100) : round2(Number(v.percent || 0));
+          const pct = received > 0 && total > 0 ? round6(received / total * 100) : round2(Number(v.percent || 0));
           if (!(pct > 0)) { toast('Enter the percentage or the amount that was paid.'); return false; }
           if (pct > remaining + 0.005) { toast(`Only ${remaining}% (${fmtMoney(round2(total * remaining / 100))}) is outstanding on this sale.`); return false; }
           if (!v.date) { toast('Choose the date the payment was received.'); return false; }
@@ -13705,7 +13710,7 @@ function exportSalesXlsx() {
     'Outstanding (USD)': saleIsSold(s) ? saleOutstanding(s) : '',
     'Shipping (USD, not commissionable)': Number(s.shipping || 0),
     'Installation (USD, not commissionable)': Number(s.installation || 0),
-    Payments: salePayments(s).map(pm => `${pm.date || ''} · ${pm.percent}% · ${fmtMoney(paymentReceived(s, pm))}${pm.note ? ` · ${pm.note}` : ''}`).join('; '),
+    Payments: salePayments(s).map(pm => `${pm.date || ''} · ${fmtPct(pm.percent)}% · ${fmtMoney(paymentReceived(s, pm))}${pm.note ? ` · ${pm.note}` : ''}`).join('; '),
     Outcome: saleStatusLabel(s),
     'Logged on': s.date || '',
     'First payment on': saleFirstPaidOn(s) || '',
