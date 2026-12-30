@@ -1427,7 +1427,7 @@
 
 const STORAGE_KEY = 'lumexa_crm_state_v2';
 const CLOUD_BASE_STORAGE_KEY = 'lumexa_crm_cloud_base_v1';
-const CRM_BUILD_BADGE = 'build 2026-12-30.1';
+const CRM_BUILD_BADGE = 'build 2026-12-30.2';
 /* ----------------- time zone -----------------
    Every day, week and month boundary and every displayed time follows the workspace time zone
    (Settings → Workspace), Miami by default, so the whole team sees one calendar wherever a
@@ -2198,7 +2198,12 @@ function applyProjectStage(c, p, stage, opts = {}) {
     if (typeof opts.note === 'string') p.outcomeNote = opts.note;
     // A closed project has nothing left to do: its next step goes, so it never nags in Follow-ups.
     p.nextStep = ''; p.nextActionDue = '';
+    // Once nothing is open any more, the lead's mirrored step goes with it; the lead can then get
+    // its own next step from the drawer (e.g. "ask again in spring").
+    if (c && !openProjects(c).some(x => x !== p)) { c.nextStep = ''; c.nextActionDue = ''; }
   } else {
+    // Reopening the only project: a step planned on the lead meanwhile moves onto the project.
+    if (c && isClosedStage(p.stage) && !openProjects(c).length && !p.nextStep && !p.nextActionDue && (c.nextStep || c.nextActionDue)) { p.nextStep = c.nextStep || ''; p.nextActionDue = c.nextActionDue || ''; }
     p.closedAt = ''; p.closedFromStage = '';
   }
   p.stage = stage; p.updatedAt = now;
@@ -2251,9 +2256,12 @@ function primaryProject(c) {
 // The project that currently carries the lead's next step: the one due soonest (a project with a
 // step but no date comes after dated ones). null when the lead has no projects.
 function nextStepTarget(c) {
-  const list = contactProjects(c).filter(p => !projectClosed(p));
-  const withStep = (list.length ? list : contactProjects(c)).filter(p => p.nextStep || p.nextActionDue);
-  if (!withStep.length) return primaryProject(c);
+  const list = openProjects(c);
+  // No open project (none at all, or every one won/lost): the lead holds its own next step, like a
+  // plain lead — a lost project must not stop the follow-up on the person.
+  if (!list.length) return null;
+  const withStep = list.filter(p => p.nextStep || p.nextActionDue);
+  if (!withStep.length) return list[0];
   return withStep.slice().sort((a, b) => (localDateKey(a.nextActionDue) || '9999') .localeCompare(localDateKey(b.nextActionDue) || '9999'))[0];
 }
 // A lead with projects shows, on every list and report, the stage/labels of its primary project
@@ -2264,12 +2272,15 @@ function syncProjectMirror(c) {
   c.projectStage = p.stage;
   c.projectLabels = p.labels.slice();
   const t = nextStepTarget(c);
-  c.nextStep = (t && t.nextStep) || '';
-  c.nextActionDue = (t && t.nextActionDue) || '';
+  if (!t) return;   // every project closed: the lead keeps the next step set on it directly
+  c.nextStep = t.nextStep || '';
+  c.nextActionDue = t.nextActionDue || '';
 }
 function addProjectTo(c, name = '') {
   if (!Array.isArray(c.projects)) c.projects = [];
+  const adopt = !openProjects(c).length;   // the lead's own step moves onto the first open project
   const p = normalizeProject({ name, stage: 'Planning' }, c.projects.length);
+  if (adopt) { p.nextStep = c.nextStep || ''; p.nextActionDue = c.nextActionDue || ''; }
   c.projects.push(p);
   c.leadType = 'Project';
   syncProjectMirror(c);
@@ -2286,7 +2297,8 @@ function ensureContactProjects(c) {
   }
   // Projects created before next steps moved onto them: adopt the lead's step once.
   if (c.projects.length && !c.projects.some(p => p.nextStep || p.nextActionDue) && (c.nextStep || c.nextActionDue)) {
-    const p = primaryProject(c); p.nextStep = c.nextStep || ''; p.nextActionDue = c.nextActionDue || '';
+    const p = nextStepTarget(c);   // null when every project is closed: the step stays on the lead
+    if (p) { p.nextStep = c.nextStep || ''; p.nextActionDue = c.nextActionDue || ''; }
   }
   syncProjectMirror(c);
 }
@@ -9942,7 +9954,8 @@ function drawerHeadHtml(c, moreLoggingHtml) {
   const due = nextActionDueMeta(localDateKey(c.nextActionDue));
   const next = nextStageId(p ? p.stage : '');
   const eyebrow = [c.company && c.company !== c.name ? c.company : '', leadCategoryName(c.category) || c.role, c.status].filter(Boolean).join(' · ');
-  const holder = p || c;
+  const sp = p && !projectClosed(p) ? p : nextStepTarget(c);   // the open project that holds the step (another one when this is closed), else the lead itself
+  const holder = sp || c;
   const holderDue = nextActionDueMeta(localDateKey(holder.nextActionDue));
   return `
       <div class="drawer-head">
@@ -9965,19 +9978,20 @@ function drawerHeadHtml(c, moreLoggingHtml) {
             <select data-owner-select data-testid="contact-owner-select" aria-label="Reassign lead"><option value="">Unassigned</option>${rosterUsers().map(user => `<option value="${esc(user.id)}" ${currentOwnerId(c)===user.id?'selected':''}>${esc(user.name || user.email || 'Teammate')}</option>`).join('')}</select></label>
           <button class="btn btn-ghost" data-action="open-full-view" data-testid="btn-open-full-view" title="Open this lead as a full page">${svgIcon('columns')} Full view</button>
         </div>
-        ${p && projectClosed(p) ? `<div class="nextstep-card" data-testid="nextstep-closed"><div class="eyebrow">${esc(projectName(c, p))} · closed</div><div class="text-sm mt-1"><strong>${esc(closedProjectSummary(c, p))}</strong> — archived with its estimates and renders. Reopen it to add a next step, an estimate or a render.</div></div>` : `<div class="nextstep-card ${holderDue && (holderDue.tone === 'text-ember' || /overdue/i.test(holderDue.label || '')) ? 'late' : ''}" data-testid="nextstep-card">
-          <div class="eyebrow">Next step${p ? ` · ${esc(projectName(c, p))}` : ''}${holderDue ? ` · ${esc(holderDue.label)}` : ''}</div>
+        ${p && projectClosed(p) ? `<div class="nextstep-card" data-testid="nextstep-closed"><div class="eyebrow">${esc(projectName(c, p))} · closed</div><div class="text-sm mt-1"><strong>${esc(closedProjectSummary(c, p))}</strong> — archived with its estimates and renders. Reopen it to add an estimate or a render. The next step below stays with the lead${openProjects(c).length ? '\'s open project' : ''}.</div></div>` : ''}
+        <div class="nextstep-card ${holderDue && (holderDue.tone === 'text-ember' || /overdue/i.test(holderDue.label || '')) ? 'late' : ''}" data-testid="nextstep-card">
+          <div class="eyebrow">Next step${sp ? ` · ${esc(projectName(c, sp))}` : (p ? ' · this lead' : '')}${holderDue ? ` · ${esc(holderDue.label)}` : ''}</div>
           <div class="nextstep-row">
-            ${p ? `<input class="input" data-project-field="nextStep" data-project-id="${esc(p.id)}" data-testid="contact-nextstep-input" value="${esc(p.nextStep||'')}" placeholder="What should happen next on this project?"/>
-            <input type="datetime-local" class="input" data-project-field="nextActionDue" data-project-id="${esc(p.id)}" data-testid="contact-nextaction-due-input" value="${esc(nextActionDueInputValue(p.nextActionDue))}"/>`
+            ${sp ? `<input class="input" data-project-field="nextStep" data-project-id="${esc(sp.id)}" data-testid="contact-nextstep-input" value="${esc(sp.nextStep||'')}" placeholder="What should happen next on this project?"/>
+            <input type="datetime-local" class="input" data-project-field="nextActionDue" data-project-id="${esc(sp.id)}" data-testid="contact-nextaction-due-input" value="${esc(nextActionDueInputValue(sp.nextActionDue))}"/>`
             : `<input class="input" data-field="nextStep" data-testid="contact-nextstep-input" value="${esc(c.nextStep||'')}" placeholder="What should happen next?"/>
             <input type="datetime-local" class="input" data-field="nextActionDue" data-testid="contact-nextaction-due-input" value="${esc(nextActionDueInputValue(c.nextActionDue))}"/>`}
           </div>
           <div class="flex gap-2 mt-2">
-            <button class="btn btn-primary" data-action="complete-next-action" data-id="${esc(c.id)}" ${p ? `data-project-id="${esc(p.id)}"` : ''} data-testid="btn-next-done">Done</button>
+            <button class="btn btn-primary" data-action="complete-next-action" data-id="${esc(c.id)}" ${sp ? `data-project-id="${esc(sp.id)}"` : ''} data-testid="btn-next-done">Done</button>
             <button class="btn btn-ghost" data-action="snooze-next" data-testid="btn-next-snooze">Snooze to tomorrow</button>
           </div>
-        </div>`}
+        </div>
         <div class="logstrip" data-testid="drawer-logstrip">
           <textarea id="quick-log-notes" rows="2" placeholder="Log a call, WhatsApp, email or note…">${esc(ui.quickLogNotes || '')}</textarea>
           <div class="logstrip-row">
@@ -11377,14 +11391,15 @@ function bindPageHandlers() {
     const contact = getContact(el.getAttribute('data-id'));
     if (!contact) return;
     const pid = el.getAttribute('data-project-id');
-    planNextActionFor(contact, pid ? (findProject(contact, pid) || null) : nextStepTarget(contact));
+    const pr = pid ? findProject(contact, pid) : null;
+    planNextActionFor(contact, pr && !projectLocked(pr) ? pr : nextStepTarget(contact));
   }));
   bindRowQuickActions();
   bindAppearanceHandlers();
   bindPageHandlersRest();
 }
 function planNextActionFor(contact, project = nextStepTarget(contact)) {
-  if (project && projectLocked(project)) { toast('This project is closed — reopen it to plan a next step.'); return; }
+  if (project && projectLocked(project)) project = nextStepTarget(contact);   // closed: plan on the open project, else on the lead
   {
     const holder = project || contact;
     const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1); tomorrow.setHours(9, 0, 0, 0);
@@ -11721,8 +11736,8 @@ function bindDrawerHandlers() {
   }));
   document.querySelectorAll('[data-action="snooze-next"]').forEach(el => el.addEventListener('click', () => {
     const t = new Date(); t.setDate(t.getDate() + 1); t.setHours(9, 0, 0, 0);
-    const holder = drawerProject(c) || c;
-    if (holder !== c && projectLocked(holder)) { toast('This project is closed — reopen it to plan a next step.'); return; }
+    const d = drawerProject(c);
+    const holder = d && !projectLocked(d) ? d : (nextStepTarget(c) || c);
     holder.nextActionDue = localDatetimeValue(t);
     if (holder !== c) { holder.updatedAt = new Date().toISOString(); syncProjectMirror(c); }
     saveState(); renderContactDrawer(); if (ui.page !== 'contacts') renderPage(); else updateContactsList();
